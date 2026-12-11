@@ -489,10 +489,8 @@ async function fetchAllRows<T>(
   return { data: all, error: null };
 }
 
-async function startServer(): Promise<void> {
+export function createApiApp(): express.Express {
   const app = express();
-  const port = Number(process.env.PORT) || 3000;
-  const isProd = process.env.NODE_ENV === 'production';
 
   app.disable('x-powered-by');
   app.use(express.json({ limit: '2mb' }));
@@ -1487,6 +1485,13 @@ async function startServer(): Promise<void> {
     res.json({ deleted: true, id: sessionId });
   });
 
+  return app;
+}
+
+async function startServer(): Promise<void> {
+  const app = createApiApp();
+  const port = Number(process.env.PORT) || 3000;
+  const isProd = process.env.NODE_ENV === 'production';
   const __filename = fileURLToPath(import.meta.url);
   const __dirname = path.dirname(__filename);
 
@@ -1519,7 +1524,9 @@ async function startServer(): Promise<void> {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start Vessels Attend server:', err);
-  process.exit(1);
-});
+if (process.env.VERCEL !== '1') {
+  startServer().catch((err) => {
+    console.error('Failed to start Vessels Attend server:', err);
+    process.exit(1);
+  });
+}
