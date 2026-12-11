@@ -534,7 +534,7 @@ export function buildImportPreviewRows(
 export const MAX_BULK_MEMBERS = 500;
 
 function stripBulletAndSerial(raw: string): { serial?: string; text: string } {
-  const withoutBullet = raw.replace(/^[\u2022•*-]\s+/, '').trim();
+  const withoutBullet = raw.replace(/^[\u2022•*-](?=\s|\d)\s*/, '').trim();
   const serialMatch = withoutBullet.match(/^(\d{1,4})[.)]\s+(.+)$/);
   if (serialMatch && /[a-zA-Z]/.test(serialMatch[2])) {
     return { serial: serialMatch[1], text: serialMatch[2].trim() };
