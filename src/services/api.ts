@@ -1,0 +1,161 @@
+import {
+  AttendanceSession,
+  AttendanceSessionInput,
+  BootstrapPayload,
+  ChapelSettings,
+  Member,
+  MemberInput,
+} from '../types';
+
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  });
+
+  const text = await response.text();
+  let body: Record<string, unknown> = {};
+  if (text) {
+    try {
+      body = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      body = { error: response.statusText || 'Unexpected server response' };
+    }
+  }
+
+  if (!response.ok) {
+    const message =
+      typeof body.error === 'string' && body.error
+        ? body.error
+        : `Request failed with status ${response.status}`;
+    const code = typeof body.code === 'string' ? body.code : undefined;
+    throw new ApiError(message, response.status, code);
+  }
+
+  return body as T;
+}
+
+export async function fetchBootstrap(): Promise<BootstrapPayload> {
+  const response = await fetch('/api/bootstrap', {
+    cache: 'no-store',
+    headers: { Accept: 'application/json' },
+  });
+  const data = (await response.json()) as BootstrapPayload;
+  if (
+    !response.ok &&
+    (data.code === 'SCHEMA_NOT_INITIALIZED' ||
+      data.code === 'SUPABASE_URL_INVALID' ||
+      data.code === 'SCHEMA_PERMISSIONS_MISSING')
+  ) {
+    return data;
+  }
+  if (!response.ok) {
+    throw new ApiError(
+      data.error || 'Failed to load Vessels Attend data.',
+      response.status,
+      data.code,
+    );
+  }
+  return data;
+}
+
+export async function saveSettingsApi(
+  settings: ChapelSettings,
+): Promise<ChapelSettings> {
+  const res = await requestJson<{ settings: ChapelSettings }>('/api/settings', {
+    method: 'PUT',
+    body: JSON.stringify(settings),
+  });
+  return res.settings;
+}
+
+export async function createMemberApi(input: MemberInput): Promise<Member> {
+  const res = await requestJson<{ member: Member }>('/api/members', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  return res.member;
+}
+
+export async function bulkImportMembersApi(members: MemberInput[]): Promise<{
+  members: Member[];
+  insertedCount: number;
+  skippedDuplicates: number;
+  skippedInvalid: number;
+}> {
+  return requestJson('/api/members/bulk', {
+    method: 'POST',
+    body: JSON.stringify({ members }),
+  });
+}
+
+export async function updateMemberApi(
+  id: string,
+  input: MemberInput,
+): Promise<Member> {
+  const res = await requestJson<{ member: Member }>(
+    `/api/members/${encodeURIComponent(id)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    },
+  );
+  return res.member;
+}
+
+export async function deleteMemberApi(id: string): Promise<void> {
+  await requestJson<{ deleted: boolean }>(
+    `/api/members/${encodeURIComponent(id)}`,
+    {
+      method: 'DELETE',
+    },
+  );
+}
+
+export async function createSessionApi(
+  input: AttendanceSessionInput,
+): Promise<AttendanceSession> {
+  const res = await requestJson<{ session: AttendanceSession }>('/api/sessions', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  return res.session;
+}
+
+export async function updateSessionApi(
+  id: string,
+  input: AttendanceSessionInput,
+): Promise<AttendanceSession> {
+  const res = await requestJson<{ session: AttendanceSession }>(
+    `/api/sessions/${encodeURIComponent(id)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    },
+  );
+  return res.session;
+}
+
+export async function deleteSessionApi(id: string): Promise<void> {
+  await requestJson<{ deleted: boolean }>(
+    `/api/sessions/${encodeURIComponent(id)}`,
+    {
+      method: 'DELETE',
+    },
+  );
+}

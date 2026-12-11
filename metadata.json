@@ -1,0 +1,7 @@
+{
+  "name": "Morning Flame",
+  "description": "Daily Morning Devotion attendance management platform for chapels and fellowships with member directories, analytics, and reports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
+
