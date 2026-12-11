@@ -4,6 +4,8 @@ export type ServiceCategory = 'morning_devotion' | 'chapel_service' | 'other';
 
 export type MemberGender = 'male' | 'female';
 
+export type DateFormatOption = 'DD/MM/YYYY' | 'MM/DD/YYYY' | 'YYYY-MM-DD';
+
 export const ACADEMIC_LEVELS = [
   '100',
   '200',
@@ -56,9 +58,10 @@ export interface ChapelSettings {
   appName: string;
   logoUrl: string;
   theme: 'light' | 'dark';
-  dateFormat: 'YYYY-MM-DD' | 'DD/MM/YYYY' | 'MM/DD/YYYY';
+  dateFormat: DateFormatOption;
   semesterNumber: '1' | '2';
   semesterName: string;
+  academicSession?: string;
 }
 
 export type ActiveTab =

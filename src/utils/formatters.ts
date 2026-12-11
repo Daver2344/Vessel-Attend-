@@ -1,6 +1,7 @@
-import {
+import type {
   AttendanceStatus,
   ChapelSettings,
+  DateFormatOption,
   MemberGender,
   ServiceCategory,
 } from '../types';
@@ -13,7 +14,18 @@ export const DEFAULT_SETTINGS: ChapelSettings = {
   dateFormat: 'YYYY-MM-DD',
   semesterNumber: '1',
   semesterName: 'Harmattan Semester',
+  academicSession: '2025/2026',
 };
+
+export const DATE_FORMAT_OPTIONS: Array<{
+  id: DateFormatOption;
+  label: string;
+  description: string;
+}> = [
+  { id: 'DD/MM/YYYY', label: 'DD/MM/YYYY', description: 'Day first, common international format' },
+  { id: 'MM/DD/YYYY', label: 'MM/DD/YYYY', description: 'Month first, common US format' },
+  { id: 'YYYY-MM-DD', label: 'YYYY-MM-DD', description: 'ISO format, sorts chronologically' },
+];
 
 export function formatDisplayDate(
   dateStr: string | undefined,
@@ -26,6 +38,10 @@ export function formatDisplayDate(
   if (format === 'DD/MM/YYYY') return `${day}/${month}/${year}`;
   if (format === 'MM/DD/YYYY') return `${month}/${day}/${year}`;
   return `${year}-${month}-${day}`;
+}
+
+export function formatToday(format: DateFormatOption): string {
+  return formatDisplayDate(new Date().toISOString().slice(0, 10), format);
 }
 
 export function getCategoryLabel(category: ServiceCategory | string): string {
