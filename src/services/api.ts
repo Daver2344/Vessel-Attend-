@@ -19,6 +19,20 @@ export class ApiError extends Error {
   }
 }
 
+function getErrorMessage(value: unknown): string | undefined {
+  if (typeof value === 'string') return value.trim() || undefined;
+  if (value instanceof Error) return value.message.trim() || undefined;
+  if (!value || typeof value !== 'object') return undefined;
+
+  const record = value as Record<string, unknown>;
+  return (
+    getErrorMessage(record.message) ??
+    getErrorMessage(record.error) ??
+    getErrorMessage(record.details) ??
+    getErrorMessage(record.hint)
+  );
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, {
     ...init,
@@ -40,9 +54,9 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 
   if (!response.ok) {
     const message =
-      typeof body.error === 'string' && body.error
-        ? body.error
-        : `Request failed with status ${response.status}`;
+      getErrorMessage(body.error) ??
+      getErrorMessage(body.message) ??
+      `Request failed with status ${response.status}`;
     const code = typeof body.code === 'string' ? body.code : undefined;
     throw new ApiError(message, response.status, code);
   }
@@ -55,23 +69,27 @@ export async function fetchBootstrap(): Promise<BootstrapPayload> {
     cache: 'no-store',
     headers: { Accept: 'application/json' },
   });
-  const data = (await response.json()) as BootstrapPayload;
+  const data = (await response.json()) as Record<string, unknown>;
+  const errorMessage = getErrorMessage(data.error);
+  if ('error' in data) data.error = errorMessage;
   if (
     !response.ok &&
     (data.code === 'SCHEMA_NOT_INITIALIZED' ||
       data.code === 'SUPABASE_URL_INVALID' ||
       data.code === 'SCHEMA_PERMISSIONS_MISSING')
   ) {
-    return data;
+    return data as unknown as BootstrapPayload;
   }
   if (!response.ok) {
     throw new ApiError(
-      data.error || 'Failed to load Vessels Attend data.',
+      errorMessage ??
+        getErrorMessage(data.message) ??
+        'Failed to load Vessels Attend data.',
       response.status,
-      data.code,
+      typeof data.code === 'string' ? data.code : undefined,
     );
   }
-  return data;
+  return data as unknown as BootstrapPayload;
 }
 
 export async function saveSettingsApi(
