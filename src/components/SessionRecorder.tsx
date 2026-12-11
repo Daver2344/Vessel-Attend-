@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CalendarDays,
@@ -42,6 +42,10 @@ interface SessionRecorderProps {
     input: AttendanceSessionInput,
     editingId?: string,
   ) => Promise<void>;
+  onAutoSaveSession: (
+    input: AttendanceSessionInput,
+    editingId?: string,
+  ) => Promise<AttendanceSession>;
   onCancelEdit: () => void;
   onGoToMembers: () => void;
 }
@@ -87,6 +91,7 @@ export const SessionRecorder: React.FC<SessionRecorderProps> = ({
   editingSession,
   saving,
   onSaveSession,
+  onAutoSaveSession,
   onCancelEdit,
   onGoToMembers,
 }) => {
@@ -94,6 +99,10 @@ export const SessionRecorder: React.FC<SessionRecorderProps> = ({
   const [date, setDate] = useState<string>(getTodayIso);
   const [description, setDescription] = useState<string>('');
   const [records, setRecords] = useState<Record<string, AttendanceStatus>>({});
+  const recordsRef = useRef<Record<string, AttendanceStatus>>({});
+  const autoSessionRef = useRef<AttendanceSession | null>(null);
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const [savingMembers, setSavingMembers] = useState<Set<string>>(() => new Set());
 
   const [search, setSearch] = useState('');
   const [levelFilter, setLevelFilter] = useState('all');
@@ -106,11 +115,15 @@ export const SessionRecorder: React.FC<SessionRecorderProps> = ({
       setDate(editingSession.date);
       setDescription(editingSession.description ?? '');
       setRecords({ ...editingSession.records });
+      recordsRef.current = { ...editingSession.records };
+      autoSessionRef.current = editingSession;
     } else {
       setCategory('morning_devotion');
       setDate(getTodayIso());
       setDescription('');
       setRecords({});
+      recordsRef.current = {};
+      autoSessionRef.current = null;
     }
     setReviewOpen(false);
     setError('');
@@ -145,41 +158,64 @@ export const SessionRecorder: React.FC<SessionRecorderProps> = ({
       : 0;
 
   const handleSetStatus = (memberId: string, status: AttendanceStatus) => {
-    setRecords((prev) => {
-      if (prev[memberId] === status) {
-        const next = { ...prev };
-        delete next[memberId];
-        return next;
-      }
-      return { ...prev, [memberId]: status };
-    });
+    const next = { ...recordsRef.current };
+    if (next[memberId] === status) delete next[memberId];
+    else next[memberId] = status;
+    recordsRef.current = next;
+    setRecords(next);
+    setError('');
+    setSavingMembers((prev) => new Set(prev).add(memberId));
+
+    const input: AttendanceSessionInput = {
+      category,
+      panel: editingSession?.panel ?? activePanel,
+      date,
+      description: description.trim(),
+      records: next,
+    };
+    saveQueueRef.current = saveQueueRef.current
+      .catch(() => undefined)
+      .then(async () => {
+        try {
+          autoSessionRef.current = await onAutoSaveSession(
+            input,
+            autoSessionRef.current?.id ?? editingSession?.id,
+          );
+        } catch (err) {
+          setError(
+            err instanceof Error ? err.message : 'Failed to save attendance mark.',
+          );
+        } finally {
+          setSavingMembers((prev) => {
+            const nextPending = new Set(prev);
+            nextPending.delete(memberId);
+            return nextPending;
+          });
+        }
+      });
   };
 
   const handleMarkAllPresent = () => {
     const target = filteredMembers.length > 0 ? filteredMembers : rollMembers;
-    setRecords((prev) => {
-      const next = { ...prev };
-      for (const member of target) {
-        next[member.id] = 'present';
-      }
-      return next;
-    });
+    const next = { ...recordsRef.current };
+    for (const member of target) next[member.id] = 'present';
+    recordsRef.current = next;
+    setRecords(next);
   };
 
   const handleMarkRemainingAbsent = () => {
-    setRecords((prev) => {
-      const next = { ...prev };
-      for (const member of rollMembers) {
-        if (!next[member.id]) {
-          next[member.id] = 'absent';
-        }
-      }
-      return next;
-    });
+    const next = { ...recordsRef.current };
+    for (const member of rollMembers) if (!next[member.id]) next[member.id] = 'absent';
+    recordsRef.current = next;
+    setRecords(next);
   };
 
   const handleOpenReview = () => {
     setError('');
+    if (savingMembers.size > 0) {
+      setError('Please wait for the current attendance marks to finish saving.');
+      return;
+    }
     if (!date) {
       setError('Please select an attendance date.');
       return;
@@ -206,12 +242,14 @@ export const SessionRecorder: React.FC<SessionRecorderProps> = ({
           description: description.trim(),
           records,
         },
-        editingSession?.id,
+        editingSession?.id ?? autoSessionRef.current?.id,
       );
       setReviewOpen(false);
       if (!editingSession) {
         setDescription('');
         setRecords({});
+        recordsRef.current = {};
+        autoSessionRef.current = null;
       }
     } catch (err) {
       setError(
@@ -237,7 +275,7 @@ export const SessionRecorder: React.FC<SessionRecorderProps> = ({
             </span>
           </div>
           <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-1">
-            Marking {genderLower} members for {getSemesterLabel(settings.semesterNumber, settings.semesterName)} — select a gathering, set the date, mark roll call, and review before saving.
+            Marking {genderLower} members for {getSemesterLabel(settings.semesterNumber, settings.semesterName)} — search for each member and tap a status to save it immediately.
           </p>
         </div>
 
@@ -255,12 +293,12 @@ export const SessionRecorder: React.FC<SessionRecorderProps> = ({
             <button
               type="button"
               onClick={handleOpenReview}
-              disabled={saving}
+              disabled={saving || savingMembers.size > 0}
               className="tap-press min-h-[44px] px-4 py-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-deep)] disabled:opacity-60 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shadow-xs"
             >
               <ClipboardCheck className="w-4 h-4 text-[var(--brand-accent)]" />
               <span>
-                {editingSession ? 'Review & Update' : `Review & Save (${counts.total})`}
+                {editingSession ? 'Review & Update' : `Review Attendance (${counts.total})`}
               </span>
             </button>
           )}
@@ -539,6 +577,11 @@ export const SessionRecorder: React.FC<SessionRecorderProps> = ({
                           ? `${member.academicLevel} Level`
                           : 'Level not set'}
                       </p>
+                      {current && (
+                        <p className="text-[11px] font-medium text-[var(--brand-soft-text)] mt-0.5">
+                          {savingMembers.has(member.id) ? 'Saving…' : 'Saved'}
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -550,6 +593,7 @@ export const SessionRecorder: React.FC<SessionRecorderProps> = ({
                     <button
                       type="button"
                       onClick={() => handleSetStatus(member.id, 'present')}
+                      disabled={savingMembers.has(member.id)}
                       aria-pressed={current === 'present'}
                       className={`tap-press min-h-[44px] sm:min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                         current === 'present'
@@ -562,6 +606,7 @@ export const SessionRecorder: React.FC<SessionRecorderProps> = ({
                     <button
                       type="button"
                       onClick={() => handleSetStatus(member.id, 'absent')}
+                      disabled={savingMembers.has(member.id)}
                       aria-pressed={current === 'absent'}
                       className={`tap-press min-h-[44px] sm:min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                         current === 'absent'
@@ -574,6 +619,7 @@ export const SessionRecorder: React.FC<SessionRecorderProps> = ({
                     <button
                       type="button"
                       onClick={() => handleSetStatus(member.id, 'excused')}
+                      disabled={savingMembers.has(member.id)}
                       aria-pressed={current === 'excused'}
                       className={`tap-press min-h-[44px] sm:min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                         current === 'excused'
@@ -599,14 +645,14 @@ export const SessionRecorder: React.FC<SessionRecorderProps> = ({
             <button
               type="button"
               onClick={handleOpenReview}
-              disabled={saving}
+              disabled={saving || savingMembers.size > 0}
               className="tap-press w-full sm:w-auto min-h-[48px] px-6 py-2.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-deep)] disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shadow-xs"
             >
               <ClipboardCheck className="w-4 h-4 text-[var(--brand-accent)]" />
               <span>
                 {editingSession
                   ? 'Review & Update Session'
-                  : 'Review & Save Attendance'}
+                  : 'Review Attendance'}
               </span>
             </button>
           </div>

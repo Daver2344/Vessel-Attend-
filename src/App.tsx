@@ -273,6 +273,27 @@ export function App() {
     }
   };
 
+  const handleAutoSaveSession = async (
+    input: AttendanceSessionInput,
+    editingId?: string,
+  ): Promise<AttendanceSession> => {
+    setBusy(true);
+    try {
+      if (editingId) {
+        const updated = await updateSessionApi(editingId, input);
+        setSessions((prev) =>
+          prev.map((session) => (session.id === editingId ? updated : session)),
+        );
+        return updated;
+      }
+      const created = await createSessionApi(input);
+      setSessions((prev) => [created, ...prev]);
+      return created;
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSaveSessionCorrections = async (
     id: string,
     input: AttendanceSessionInput,
@@ -436,6 +457,7 @@ export function App() {
                 editingSession={editingSession}
                 saving={busy}
                 onSaveSession={handleSaveSession}
+                onAutoSaveSession={handleAutoSaveSession}
                 onCancelEdit={() => {
                   setEditingSession(null);
                   setActiveTab('records');
