@@ -492,6 +492,16 @@ async function fetchAllRows<T>(
 export function createApiApp(): express.Express {
   const app = express();
 
+  // Express 4 does not forward rejected async route handlers automatically.
+  // Without this wrapper, a thrown Supabase/network error can become Vercel's
+  // HTML error page, which the client reports only as "Unexpected server response".
+  const asyncRoute = (
+    handler: express.RequestHandler,
+  ): express.RequestHandler =>
+    (req, res, next) => {
+      Promise.resolve(handler(req, res, next)).catch(next);
+    };
+
   app.disable('x-powered-by');
   app.use(express.json({ limit: '2mb' }));
 
@@ -770,7 +780,7 @@ export function createApiApp(): express.Express {
     res.json({ settings: toSettingsDTO(data as SettingsRow, registry) });
   });
 
-  app.post('/api/members', async (req, res) => {
+  app.post('/api/members', asyncRoute(async (req, res) => {
     const supabase = getSupabaseAdmin();
     if (!supabase) {
       sendNotConfigured(res);
@@ -864,9 +874,9 @@ export function createApiApp(): express.Express {
         gender: parsedGender.value,
       },
     });
-  });
+  }));
 
-  app.post('/api/members/bulk', async (req, res) => {
+  app.post('/api/members/bulk', asyncRoute(async (req, res) => {
     const supabase = getSupabaseAdmin();
     if (!supabase) {
       sendNotConfigured(res);
@@ -1041,9 +1051,9 @@ export function createApiApp(): express.Express {
       skippedDuplicates,
       skippedInvalid,
     });
-  });
+  }));
 
-  app.put('/api/members/:id', async (req, res) => {
+  app.put('/api/members/:id', asyncRoute(async (req, res) => {
     const supabase = getSupabaseAdmin();
     if (!supabase) {
       sendNotConfigured(res);
@@ -1135,9 +1145,9 @@ export function createApiApp(): express.Express {
         gender: parsedGender.value,
       },
     });
-  });
+  }));
 
-  app.delete('/api/members/:id', async (req, res) => {
+  app.delete('/api/members/:id', asyncRoute(async (req, res) => {
     const supabase = getSupabaseAdmin();
     if (!supabase) {
       sendNotConfigured(res);
@@ -1163,7 +1173,7 @@ export function createApiApp(): express.Express {
     }
 
     res.json({ deleted: true, id: memberId });
-  });
+  }));
 
   app.post('/api/sessions', async (req, res) => {
     const supabase = getSupabaseAdmin();
@@ -1483,6 +1493,18 @@ export function createApiApp(): express.Express {
     }
 
     res.json({ deleted: true, id: sessionId });
+  });
+
+  app.use((
+    error: unknown,
+    _req: express.Request,
+    res: express.Response,
+    _next: express.NextFunction,
+  ) => {
+    if (res.headersSent) return;
+    const message = error instanceof Error ? error.message : 'Unexpected API error.';
+    console.error('VHM API request failed:', message);
+    res.status(500).json({ error: message });
   });
 
   return app;
