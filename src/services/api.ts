@@ -44,11 +44,24 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 
   const text = await response.text();
   let body: Record<string, unknown> = {};
+  let nonJsonResponseMessage: string | undefined;
   if (text) {
     try {
       body = JSON.parse(text) as Record<string, unknown>;
     } catch {
-      body = { error: response.statusText || 'Unexpected server response' };
+      const readableText = text
+        .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+        .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/&amp;/gi, '&')
+        .replace(/&#39;|&apos;/gi, "'")
+        .replace(/&quot;/gi, '"')
+        .replace(/\s+/g, ' ')
+        .trim();
+      nonJsonResponseMessage = readableText
+        ? readableText.slice(0, 240)
+        : `The server returned a non-JSON response (HTTP ${response.status}).`;
     }
   }
 
@@ -56,9 +69,14 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     const message =
       getErrorMessage(body.error) ??
       getErrorMessage(body.message) ??
-      `Request failed with status ${response.status}`;
+      nonJsonResponseMessage ??
+      `Request failed with status ${response.status}.`;
     const code = typeof body.code === 'string' ? body.code : undefined;
     throw new ApiError(message, response.status, code);
+  }
+
+  if (nonJsonResponseMessage) {
+    throw new ApiError(nonJsonResponseMessage, response.status);
   }
 
   return body as T;
