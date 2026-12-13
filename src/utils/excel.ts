@@ -944,8 +944,23 @@ export function exportAttendanceCsv(
   }
 
   const dateStamp = new Date().toISOString().slice(0, 10);
-  const suffix = panel ? `-${panel}` : '';
+  const suffix = getAttendanceExportSuffix(sessions, panel);
   triggerCsvDownload(`morning-flame-records${suffix}-${dateStamp}.csv`, rows);
+}
+
+function getAttendanceExportSuffix(
+  sessions: AttendanceSession[],
+  panel?: MemberGender,
+): string {
+  if (sessions.length !== 1) return panel ? `-${panel}` : '';
+
+  const [session] = sessions;
+  const category = getCategoryLabel(session.category)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+  const sessionId = session.id.slice(-8).replace(/[^a-z0-9]/gi, '');
+  return `-${panel ?? session.panel}-${session.date}-${category}${sessionId ? `-${sessionId}` : ''}`;
 }
 
 export async function exportAttendanceXlsx(
@@ -994,7 +1009,7 @@ export async function exportAttendanceXlsx(
   }
 
   const dateStamp = new Date().toISOString().slice(0, 10);
-  const suffix = panel ? `-${panel}` : '';
+  const suffix = getAttendanceExportSuffix(sessions, panel);
   await writeXlsxFile([headerRow, ...dataRows], {
     sheet: panel ? `${getGenderLabel(panel)} Attendance` : 'Attendance Records',
     columns: [

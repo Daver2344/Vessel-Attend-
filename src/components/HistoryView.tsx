@@ -586,7 +586,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="no-print flex items-center gap-2 shrink-0">
+                  <div className="no-print flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
                       onClick={() => openSessionDetail(session)}
@@ -594,6 +594,40 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     >
                       <Eye className="w-3.5 h-3.5" />
                       <span>Open / Correct</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        exportAttendanceCsv(
+                          [session],
+                          allMembers,
+                          settings,
+                          activePanel,
+                        )
+                      }
+                      aria-label={`Download ${getCategoryLabel(session.category)} on ${formatDisplayDate(session.date, settings.dateFormat)} as CSV`}
+                      className="tap-press min-h-[42px] sm:min-h-[40px] px-3 py-1.5 rounded-xl border border-[var(--border-input)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>CSV</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void exportAttendanceXlsx(
+                          [session],
+                          allMembers,
+                          settings,
+                          activePanel,
+                        )
+                      }
+                      aria-label={`Download ${getCategoryLabel(session.category)} on ${formatDisplayDate(session.date, settings.dateFormat)} as Excel`}
+                      className="tap-press min-h-[42px] sm:min-h-[40px] px-3 py-1.5 rounded-xl border border-[var(--border-input)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5" />
+                      <span>Excel</span>
                     </button>
 
                     <button
