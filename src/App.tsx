@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, AlertCircle, X } from 'lucide-react';
 import {
   ActiveTab,
   AttendanceSession,
   AttendanceSessionInput,
+  BootstrapPayload,
   ChapelSettings,
   Member,
   MemberGender,
@@ -22,14 +23,27 @@ import {
 import {
   bulkImportMembersApi,
   createMemberApi,
-  createSessionApi,
   deleteMemberApi,
   deleteSessionApi,
   fetchBootstrap,
   saveSettingsApi,
   updateMemberApi,
   updateSessionApi,
+  syncOfflineAttendanceApi,
 } from './services/api';
+import {
+  acknowledgePendingSession,
+  cacheBootstrap,
+  deleteCachedSession,
+  mergePendingWithServer,
+  makeLocalSession,
+  queueAttendanceSession,
+  readCachedBootstrap,
+  readPendingSessions,
+  toSyncItem,
+  updateCachedBootstrap,
+  updateCachedSession,
+} from './services/offlineAttendance';
 import { Sidebar } from './components/Sidebar';
 import { Dashboard } from './components/Dashboard';
 import { SessionRecorder } from './components/SessionRecorder';
@@ -42,6 +56,12 @@ export function App() {
   const [activePanel, setActivePanel] = useState<MemberGender>('male');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [isOnline, setIsOnline] = useState(() => navigator.onLine);
+  const [isSyncingOffline, setIsSyncingOffline] = useState(false);
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [offlineSyncFailed, setOfflineSyncFailed] = useState(false);
+  const syncLockRef = useRef(false);
+  const syncTimerRef = useRef<number | null>(null);
 
   const [palette, setPalette] = useState<ThemePalette>(getSavedThemePalette);
 
@@ -87,32 +107,111 @@ export function App() {
     message: string;
   } | null>(null);
 
+  const showPayload = useCallback(async (payload: BootstrapPayload) => {
+    setSupabaseConfigured(payload.supabaseConfigured);
+    setSchemaReady(payload.schemaReady);
+    setSetupError(payload.error);
+    setSettings(payload.settings);
+    setMembers(payload.members);
+    const pending = await readPendingSessions().catch(() => []);
+    setPendingSyncCount(pending.length);
+    const merged = new Map(payload.sessions.map((session) => [session.id, session]));
+    for (const item of pending) merged.set(item.id, makeLocalSession(item));
+    setSessions([...merged.values()]);
+  }, []);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
       const payload = await fetchBootstrap();
-      setSupabaseConfigured(payload.supabaseConfigured);
-      setSchemaReady(payload.schemaReady);
-      setSetupError(payload.error);
-      setSettings(payload.settings);
-      setMembers(payload.members);
-      setSessions(payload.sessions);
+      await cacheBootstrap(payload).catch(() => undefined);
+      await showPayload(payload);
     } catch (err) {
-      setNotice({
-        type: 'error',
-        message:
-          err instanceof Error
-            ? err.message
-            : 'Unable to load attendance records.',
-      });
+      const cached = await readCachedBootstrap().catch(() => undefined);
+      if (cached) {
+        await showPayload(cached);
+        setNotice({
+          type: 'success',
+          message: 'Offline mode: using the roster saved on this device. New attendance marks will sync when internet returns.',
+        });
+      } else {
+        setNotice({
+          type: 'error',
+          message: err instanceof Error ? err.message : 'Unable to load attendance records.',
+        });
+      }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [showPayload]);
 
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  const runPendingSync = useCallback(async () => {
+    if (!navigator.onLine || syncLockRef.current) return;
+    syncLockRef.current = true;
+    setIsSyncingOffline(true);
+    setOfflineSyncFailed(false);
+    try {
+      while (navigator.onLine) {
+        const pending = await readPendingSessions();
+        if (pending.length === 0) break;
+        const batch = pending.slice(0, 25);
+        const syncItems = batch.map(toSyncItem);
+        const savedSessions = await syncOfflineAttendanceApi(syncItems);
+        const savedById = new Map(savedSessions.map((session) => [session.id, session]));
+        for (const [index, sent] of batch.entries()) {
+          const saved = savedById.get(sent.id);
+          if (!saved) throw new Error('The server did not confirm every attendance session.');
+          await updateCachedSession(saved);
+          const remaining = await acknowledgePendingSession(syncItems[index], saved);
+          setSessions((current) => {
+            const result = current.filter((session) => session.id !== saved.id);
+            result.unshift(remaining ? mergePendingWithServer(saved, remaining) : saved);
+            return result;
+          });
+        }
+        setPendingSyncCount((await readPendingSessions()).length);
+      }
+      setPendingSyncCount((await readPendingSessions()).length);
+    } catch {
+      setOfflineSyncFailed(true);
+      setPendingSyncCount((await readPendingSessions().catch(() => [])).length);
+      if (navigator.onLine) {
+        if (syncTimerRef.current !== null) window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = window.setTimeout(() => void runPendingSync(), 15_000);
+      }
+    } finally {
+      syncLockRef.current = false;
+      setIsSyncingOffline(false);
+    }
+  }, []);
+
+  const schedulePendingSync = useCallback((delay = 250) => {
+    if (syncTimerRef.current !== null) window.clearTimeout(syncTimerRef.current);
+    syncTimerRef.current = window.setTimeout(() => void runPendingSync(), delay);
+  }, [runPendingSync]);
+
+  useEffect(() => {
+    const onOnline = () => {
+      setIsOnline(true);
+      schedulePendingSync(0);
+    };
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    void readPendingSessions().then((pending) => {
+      setPendingSyncCount(pending.length);
+      if (pending.length > 0 && navigator.onLine) schedulePendingSync(0);
+    });
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      if (syncTimerRef.current !== null) window.clearTimeout(syncTimerRef.current);
+    };
+  }, [schedulePendingSync]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', settings.theme === 'dark');
@@ -152,6 +251,7 @@ export function App() {
       settings.theme === 'dark' ? 'light' : 'dark';
     const nextSettings: ChapelSettings = { ...settings, theme: nextTheme };
     setSettings(nextSettings);
+    void updateCachedBootstrap({ settings: nextSettings });
 
     if (!supabaseConfigured || !schemaReady) return;
     try {
@@ -167,6 +267,7 @@ export function App() {
     try {
       const saved = await saveSettingsApi(next);
       setSettings(saved);
+      void updateCachedBootstrap({ settings: saved });
       showSuccess('Settings saved.');
     } finally {
       setBusy(false);
@@ -177,7 +278,9 @@ export function App() {
     setBusy(true);
     try {
       const created = await createMemberApi(input);
-      setMembers((prev) => [...prev, created]);
+      const nextMembers = [...members, created];
+      setMembers(nextMembers);
+      void updateCachedBootstrap({ members: nextMembers });
       showSuccess(`${created.fullName} added to ${getPanelLabel(created.gender)}.`);
     } finally {
       setBusy(false);
@@ -188,7 +291,9 @@ export function App() {
     setBusy(true);
     try {
       const updated = await updateMemberApi(id, input);
-      setMembers((prev) => prev.map((m) => (m.id === id ? updated : m)));
+      const nextMembers = members.map((m) => (m.id === id ? updated : m));
+      setMembers(nextMembers);
+      void updateCachedBootstrap({ members: nextMembers });
       showSuccess(
         `${updated.fullName} updated (${getGenderLabel(updated.gender)} Panel).`,
       );
@@ -201,7 +306,9 @@ export function App() {
     setBusy(true);
     try {
       const result = await bulkImportMembersApi(inputs);
-      setMembers((prev) => [...prev, ...result.members]);
+      const nextMembers = [...members, ...result.members];
+      setMembers(nextMembers);
+      void updateCachedBootstrap({ members: nextMembers });
       const importedMale = result.members.filter((m) => m.gender !== 'female').length;
       const importedFemale = result.members.filter((m) => m.gender === 'female').length;
       if (importedMale > 0 && importedFemale > 0) {
@@ -227,7 +334,9 @@ export function App() {
     setBusy(true);
     try {
       await deleteMemberApi(id);
-      setMembers((prev) => prev.filter((m) => m.id !== id));
+      const nextMembers = members.filter((m) => m.id !== id);
+      setMembers(nextMembers);
+      void updateCachedBootstrap({ members: nextMembers });
       setSessions((prev) =>
         prev.map((session) => {
           if (!session.records[id]) return session;
@@ -252,22 +361,16 @@ export function App() {
   ) => {
     setBusy(true);
     try {
-      if (editingId) {
-        const updated = await updateSessionApi(editingId, input);
-        setSessions((prev) =>
-          prev.map((s) => (s.id === editingId ? updated : s)),
-        );
-        setEditingSession(null);
-        setSelectedRecordSessionId(updated.id);
-        setActiveTab('records');
-        showSuccess('Attendance session updated.');
-      } else {
-        const created = await createSessionApi(input);
-        setSessions((prev) => [created, ...prev]);
-        setSelectedRecordSessionId(created.id);
-        setActiveTab('records');
-        showSuccess('Attendance session saved.');
-      }
+      const existing = sessions.find((session) => session.id === editingId);
+      const pending = await queueAttendanceSession(input, editingId, existing);
+      const savedLocally = makeLocalSession(pending);
+      setSessions((prev) => [savedLocally, ...prev.filter((session) => session.id !== savedLocally.id)]);
+      setPendingSyncCount((await readPendingSessions()).length);
+      setEditingSession(null);
+      setSelectedRecordSessionId(savedLocally.id);
+      setActiveTab('records');
+      showSuccess('Attendance saved on this device. It will sync automatically when internet is available.');
+      schedulePendingSync(0);
     } finally {
       setBusy(false);
     }
@@ -277,21 +380,13 @@ export function App() {
     input: AttendanceSessionInput,
     editingId?: string,
   ): Promise<AttendanceSession> => {
-    setBusy(true);
-    try {
-      if (editingId) {
-        const updated = await updateSessionApi(editingId, input);
-        setSessions((prev) =>
-          prev.map((session) => (session.id === editingId ? updated : session)),
-        );
-        return updated;
-      }
-      const created = await createSessionApi(input);
-      setSessions((prev) => [created, ...prev]);
-      return created;
-    } finally {
-      setBusy(false);
-    }
+    const existing = sessions.find((session) => session.id === editingId);
+    const pending = await queueAttendanceSession(input, editingId, existing);
+    const savedLocally = makeLocalSession(pending);
+    setSessions((prev) => [savedLocally, ...prev.filter((session) => session.id !== savedLocally.id)]);
+    setPendingSyncCount((await readPendingSessions()).length);
+    schedulePendingSync(100);
+    return savedLocally;
   };
 
   const handleSaveSessionCorrections = async (
@@ -302,6 +397,7 @@ export function App() {
     try {
       const updated = await updateSessionApi(id, input);
       setSessions((prev) => prev.map((s) => (s.id === id ? updated : s)));
+      void updateCachedSession(updated);
       showSuccess('Attendance corrections saved.');
     } finally {
       setBusy(false);
@@ -313,6 +409,7 @@ export function App() {
     try {
       await deleteSessionApi(id);
       setSessions((prev) => prev.filter((s) => s.id !== id));
+      void deleteCachedSession(id);
       showSuccess('Attendance session deleted.');
     } catch (err) {
       showError(
@@ -415,6 +512,26 @@ export function App() {
             >
               <X className="w-4 h-4" />
             </button>
+          </div>
+        )}
+
+        {(!isOnline || pendingSyncCount > 0 || isSyncingOffline || offlineSyncFailed) && (
+          <div
+            role="status"
+            aria-live="polite"
+            className={`max-w-6xl mx-auto mb-5 rounded-xl px-4 py-3 text-xs sm:text-sm font-medium border ${
+              offlineSyncFailed
+                ? 'bg-amber-50 border-amber-200 text-amber-900 dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-100'
+                : 'bg-[var(--brand-soft)] border-[var(--brand-primary)]/25 text-[var(--brand-soft-text)]'
+            }`}
+          >
+            {!isOnline
+              ? `Offline — marks are saved on this device. ${pendingSyncCount} attendance session${pendingSyncCount === 1 ? '' : 's'} waiting to sync.`
+              : offlineSyncFailed
+                ? `Your marks are saved on this device. Sync will retry automatically (${pendingSyncCount} session${pendingSyncCount === 1 ? '' : 's'} waiting).`
+                : isSyncingOffline
+                  ? `Syncing saved attendance in the background${pendingSyncCount ? ` · ${pendingSyncCount} session${pendingSyncCount === 1 ? '' : 's'} queued` : ''}…`
+                  : `${pendingSyncCount} attendance session${pendingSyncCount === 1 ? '' : 's'} saved on this device and waiting to sync.`}
           </div>
         )}
 

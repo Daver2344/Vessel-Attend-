@@ -6,6 +6,7 @@ import {
   Member,
   MemberInput,
 } from '../types';
+import type { OfflineAttendanceSyncItem } from './offlineAttendance';
 
 export class ApiError extends Error {
   status: number;
@@ -185,6 +186,19 @@ export async function updateSessionApi(
     },
   );
   return res.session;
+}
+
+export async function syncOfflineAttendanceApi(
+  items: OfflineAttendanceSyncItem[],
+): Promise<AttendanceSession[]> {
+  const res = await requestJson<{ sessions: AttendanceSession[] }>(
+    '/api/offline-sync',
+    {
+      method: 'POST',
+      body: JSON.stringify({ sessions: items }),
+    },
+  );
+  return res.sessions;
 }
 
 export async function deleteSessionApi(id: string): Promise<void> {

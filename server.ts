@@ -1175,6 +1175,144 @@ export function createApiApp(): express.Express {
     res.json({ deleted: true, id: memberId });
   }));
 
+  app.post('/api/offline-sync', async (req, res) => {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      sendNotConfigured(res);
+      return;
+    }
+    const items: unknown = req.body?.sessions;
+    if (!Array.isArray(items) || items.length < 1 || items.length > 25) {
+      res.status(400).json({ error: 'Send between 1 and 25 attendance sessions per sync.' });
+      return;
+    }
+    const { data: memberRows, error: membersError } = await fetchAllRows<{ id: string }>(
+      (from, to) => supabase.from('members').select('id').order('id').range(from, to),
+    );
+    if (membersError) {
+      res.status(500).json({ error: membersError.message });
+      return;
+    }
+    const validMemberIds = new Set(memberRows.map((row) => row.id));
+    const savedSessions: AttendanceSessionDTO[] = [];
+
+    for (const raw of items) {
+      if (!raw || typeof raw !== 'object') {
+        res.status(400).json({ error: 'An offline attendance item is invalid.' });
+        return;
+      }
+      const item = raw as Record<string, unknown>;
+      const input = item.input && typeof item.input === 'object'
+        ? item.input as Record<string, unknown>
+        : undefined;
+      const id = cleanText(item.id, 100);
+      const category = input?.category as ServiceCategory;
+      const panel = normalizeMemberGender(input?.panel, 'male');
+      const date = cleanText(input?.date, 20);
+      const description = cleanText(input?.description, 240);
+      const changes = item.changes;
+      if (!id || !input || !VALID_CATEGORIES.has(category) || !panel.ok ||
+        !isValidIsoDate(date) || !changes || typeof changes !== 'object' || Array.isArray(changes)) {
+        res.status(400).json({ error: 'An offline attendance session has invalid details.' });
+        return;
+      }
+
+      const parsedChanges: Record<string, AttendanceStatus> = {};
+      const removedIds: string[] = [];
+      for (const [memberId, value] of Object.entries(changes as Record<string, unknown>)) {
+        if (!validMemberIds.has(memberId)) {
+          res.status(400).json({ error: 'An offline attendance mark refers to an unknown member.' });
+          return;
+        }
+        if (value === null) removedIds.push(memberId);
+        else if (typeof value === 'string' && VALID_STATUSES.has(value as AttendanceStatus)) {
+          parsedChanges[memberId] = value as AttendanceStatus;
+        } else {
+          res.status(400).json({ error: 'An offline attendance mark has an invalid status.' });
+          return;
+        }
+      }
+
+      const now = new Date().toISOString();
+      const { data: existing, error: existingError } = await supabase
+        .from('attendance_sessions').select('id').eq('id', id).maybeSingle();
+      if (existingError) {
+        res.status(500).json({ error: existingError.message });
+        return;
+      }
+      if (!existing && item.isNew !== true) {
+        res.status(404).json({ error: `Attendance session ${id} no longer exists.` });
+        return;
+      }
+
+      let hasNativePanelCol = true;
+      if (!existing) {
+        const sessionRow = {
+          id, category, session_date: date, description, created_at: now, updated_at: now,
+        };
+        let { error: createError } = await supabase
+          .from('attendance_sessions').insert({ ...sessionRow, panel: panel.value });
+        if (createError && isMissingColumnError(createError, 'panel')) {
+          hasNativePanelCol = false;
+          createError = (await supabase.from('attendance_sessions').insert(sessionRow)).error;
+        }
+        if (createError) {
+          // An identical retry may race its first request; accept it if the row exists now.
+          const retryCheck = await supabase.from('attendance_sessions').select('id').eq('id', id).maybeSingle();
+          if (!retryCheck.data) {
+            res.status(500).json({ error: createError.message });
+            return;
+          }
+        }
+        if (!hasNativePanelCol) {
+          const registry = await readPanelRegistry(supabase);
+          registry.sessionPanels[id] = panel.value;
+          await writePanelRegistry(supabase, registry);
+        }
+      }
+
+      if (removedIds.length) {
+        const { error } = await supabase.from('attendance_records').delete()
+          .eq('session_id', id).in('member_id', removedIds);
+        if (error) {
+          res.status(500).json({ error: error.message });
+          return;
+        }
+      }
+      const rows = Object.entries(parsedChanges).map(([memberId, status]) => ({
+        id: crypto.randomUUID(), session_id: id, member_id: memberId,
+        status, marked_at: now, updated_at: now,
+      }));
+      if (rows.length) {
+        const { error } = await supabase.from('attendance_records')
+          .upsert(rows, { onConflict: 'session_id,member_id' });
+        if (error) {
+          res.status(500).json({ error: error.message });
+          return;
+        }
+      }
+
+      const [{ data: recordRows, error: recordError }, { data: sessionRow, error: sessionError }] =
+        await Promise.all([
+          supabase.from('attendance_records').select('member_id, status').eq('session_id', id),
+          supabase.from('attendance_sessions').select('*').eq('id', id).single(),
+        ]);
+      if (recordError || sessionError) {
+        res.status(500).json({ error: recordError?.message ?? sessionError?.message ?? 'Could not read synced attendance.' });
+        return;
+      }
+      const row = sessionRow as SessionRow;
+      const registry = hasNativePanelCol ? undefined : await readPanelRegistry(supabase);
+      savedSessions.push({
+        id, category: row.category, panel: panel.value ?? registry?.sessionPanels[id] ?? 'male',
+        date: row.session_date, description: row.description ?? '',
+        records: Object.fromEntries((recordRows ?? []).map((record) => [record.member_id, record.status as AttendanceStatus])),
+        createdAt: row.created_at ?? now, updatedAt: row.updated_at ?? now,
+      });
+    }
+    res.json({ sessions: savedSessions });
+  });
+
   app.post('/api/sessions', async (req, res) => {
     const supabase = getSupabaseAdmin();
     if (!supabase) {
