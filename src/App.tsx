@@ -516,22 +516,25 @@ export function App() {
         )}
 
         {(!isOnline || pendingSyncCount > 0 || isSyncingOffline || offlineSyncFailed) && (
-          <div
-            role="status"
-            aria-live="polite"
-            className={`max-w-6xl mx-auto mb-5 rounded-xl px-4 py-3 text-xs sm:text-sm font-medium border ${
-              offlineSyncFailed
-                ? 'bg-amber-50 border-amber-200 text-amber-900 dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-100'
-                : 'bg-[var(--brand-soft)] border-[var(--brand-primary)]/25 text-[var(--brand-soft-text)]'
-            }`}
-          >
-            {!isOnline
-              ? `Offline — marks are saved on this device. ${pendingSyncCount} attendance session${pendingSyncCount === 1 ? '' : 's'} waiting to sync.`
-              : offlineSyncFailed
-                ? `Your marks are saved on this device. Sync will retry automatically (${pendingSyncCount} session${pendingSyncCount === 1 ? '' : 's'} waiting).`
-                : isSyncingOffline
-                  ? `Syncing saved attendance in the background${pendingSyncCount ? ` · ${pendingSyncCount} session${pendingSyncCount === 1 ? '' : 's'} queued` : ''}…`
-                  : `${pendingSyncCount} attendance session${pendingSyncCount === 1 ? '' : 's'} saved on this device and waiting to sync.`}
+          <div className="max-w-6xl mx-auto mb-2 flex justify-end">
+            <span
+              role="status"
+              aria-live="polite"
+              className={`inline-flex items-center gap-1.5 text-[10px] sm:text-xs font-medium ${
+                offlineSyncFailed ? 'text-amber-700 dark:text-amber-300' : 'text-[var(--text-secondary)]'
+              }`}
+            >
+              <span className={`w-1.5 h-1.5 rounded-full ${
+                offlineSyncFailed ? 'bg-amber-500' : isOnline ? 'bg-[var(--brand-primary)] animate-pulse' : 'bg-slate-400'
+              }`} />
+              {!isOnline
+                ? `Offline · saved on this device${pendingSyncCount ? ` · ${pendingSyncCount} queued` : ''}`
+                : offlineSyncFailed
+                  ? `Saved · retrying sync (${pendingSyncCount} queued)`
+                  : isSyncingOffline
+                    ? `Saving in background${pendingSyncCount ? ` · ${pendingSyncCount} queued` : ''}`
+                    : `${pendingSyncCount} saved · waiting to sync`}
+            </span>
           </div>
         )}
 
