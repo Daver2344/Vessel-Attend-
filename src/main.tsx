@@ -1,6 +1,7 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import { LandingPage } from './components/LandingPage';
+import { AppAccessGate } from './components/AppAccessGate';
 import './index.css';
 
 if ('serviceWorker' in navigator) {
@@ -11,5 +12,5 @@ if ('serviceWorker' in navigator) {
 
 const isApplicationPath = /^\/app\/?$/.test(window.location.pathname);
 createRoot(document.getElementById('root')!).render(
-  isApplicationPath ? <App /> : <LandingPage />,
+  isApplicationPath ? <AppAccessGate><App /></AppAccessGate> : <LandingPage />,
 );

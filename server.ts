@@ -93,6 +93,62 @@ const DEFAULT_SETTINGS: ChapelSettingsDTO = {
   semesterName: 'Harmattan Semester',
 };
 
+const APP_ACCESS_COOKIE = 'vhm_app_access';
+const APP_ACCESS_TTL_SECONDS = 60 * 60 * 24 * 30;
+const APP_ACCESS_MIN_PASSWORD_LENGTH = 20;
+
+function getAppAccessPassword(): string {
+  const value = cleanEnvSecret(process.env.APP_ACCESS_PASSWORD);
+  return value.length >= APP_ACCESS_MIN_PASSWORD_LENGTH ? value : '';
+}
+
+function getAppAccessCookie(req: express.Request): string | undefined {
+  const cookieHeader = req.headers.cookie;
+  if (!cookieHeader) return undefined;
+  for (const part of cookieHeader.split(';')) {
+    const separator = part.indexOf('=');
+    if (separator < 0) continue;
+    if (part.slice(0, separator).trim() === APP_ACCESS_COOKIE) {
+      return part.slice(separator + 1).trim();
+    }
+  }
+  return undefined;
+}
+
+function makeAppAccessSignature(expiresAt: string, password: string): string {
+  return crypto.createHmac('sha256', password).update(expiresAt).digest('base64url');
+}
+
+function getValidAppAccessExpiry(req: express.Request): number | null {
+  const password = getAppAccessPassword();
+  const token = getAppAccessCookie(req);
+  if (!password || !token) return null;
+  const [expiresAt, suppliedSignature, extra] = token.split('.');
+  if (!expiresAt || !suppliedSignature || extra !== undefined) return null;
+  const expires = Number(expiresAt);
+  if (!Number.isSafeInteger(expires) || expires <= Math.floor(Date.now() / 1000)) return null;
+  const expected = Buffer.from(makeAppAccessSignature(expiresAt, password), 'base64url');
+  const supplied = Buffer.from(suppliedSignature, 'base64url');
+  return supplied.length === expected.length && crypto.timingSafeEqual(supplied, expected)
+    ? expires
+    : null;
+}
+
+function hasAppAccess(req: express.Request): boolean {
+  return getValidAppAccessExpiry(req) !== null;
+}
+
+function setAppAccessCookie(res: express.Response, expiresAt: number): void {
+  const password = getAppAccessPassword();
+  const expires = String(expiresAt);
+  const token = `${expires}.${makeAppAccessSignature(expires, password)}`;
+  const secure = process.env.NODE_ENV === 'production' || process.env.VERCEL === '1';
+  res.setHeader(
+    'Set-Cookie',
+    `${APP_ACCESS_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${APP_ACCESS_TTL_SECONDS}${secure ? '; Secure' : ''}`,
+  );
+}
+
 const VALID_CATEGORIES = new Set<ServiceCategory>([
   'morning_devotion',
   'chapel_service',
@@ -510,6 +566,64 @@ export function createApiApp(): express.Express {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     if (req.path.startsWith('/api/')) {
       res.setHeader('Cache-Control', 'no-store');
+    }
+    next();
+  });
+
+  app.get('/api/access', (req, res) => {
+    const configured = Boolean(getAppAccessPassword());
+    if (!configured) {
+      res.status(503).json({
+        configured: false,
+        authenticated: false,
+        code: 'APP_ACCESS_NOT_CONFIGURED',
+        error: `Set APP_ACCESS_PASSWORD to a passphrase with at least ${APP_ACCESS_MIN_PASSWORD_LENGTH} characters.`,
+      });
+      return;
+    }
+    const expiresAt = getValidAppAccessExpiry(req);
+    res.json({ configured: true, authenticated: expiresAt !== null, expiresAt });
+  });
+
+  app.post('/api/access', (req, res) => {
+    const configuredPassword = getAppAccessPassword();
+    if (!configuredPassword) {
+      res.status(503).json({
+        code: 'APP_ACCESS_NOT_CONFIGURED',
+        error: `Set APP_ACCESS_PASSWORD to a passphrase with at least ${APP_ACCESS_MIN_PASSWORD_LENGTH} characters.`,
+      });
+      return;
+    }
+
+    const suppliedPassword = typeof req.body?.password === 'string' && req.body.password.length <= 256
+      ? req.body.password
+      : '';
+    const expectedDigest = crypto.createHash('sha256').update(configuredPassword).digest();
+    const suppliedDigest = crypto.createHash('sha256').update(suppliedPassword).digest();
+    if (!suppliedPassword || !crypto.timingSafeEqual(suppliedDigest, expectedDigest)) {
+      res.status(401).json({ code: 'APP_ACCESS_DENIED', error: 'That passphrase is not correct.' });
+      return;
+    }
+
+    const expiresAt = Math.floor(Date.now() / 1000) + APP_ACCESS_TTL_SECONDS;
+    setAppAccessCookie(res, expiresAt);
+    res.json({ authenticated: true, expiresAt });
+  });
+
+  // Keep the public landing page available, but require app access before any
+  // API route can return member data or make changes to attendance records.
+  app.use('/api', (req, res, next) => {
+    if (req.path === '/access') return next();
+    if (!getAppAccessPassword()) {
+      res.status(503).json({
+        code: 'APP_ACCESS_NOT_CONFIGURED',
+        error: 'The attendance app is temporarily unavailable until its access passphrase is configured.',
+      });
+      return;
+    }
+    if (!hasAppAccess(req)) {
+      res.status(401).json({ code: 'APP_ACCESS_REQUIRED', error: 'Unlock the attendance app to continue.' });
+      return;
     }
     next();
   });
