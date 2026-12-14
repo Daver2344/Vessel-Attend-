@@ -433,7 +433,7 @@ export function App() {
         onToggleTheme={() => void handleToggleTheme()}
       />
 
-      <main className="flex-1 min-w-0 px-3.5 pt-4 pb-24 sm:px-6 sm:pt-6 lg:px-8 lg:py-8">
+      <main className="flex-1 min-w-0 px-3.5 pt-4 pb-6 sm:px-6 sm:pt-6 sm:pb-8 lg:px-8 lg:py-8">
         {!loading && activeTab !== 'settings' && (
           <div className="lg:hidden max-w-6xl mx-auto mb-4">
             <div

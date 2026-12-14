@@ -104,15 +104,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
     <>
       {/* Mobile & Tablet Compact Top Bar (< lg) */}
       <header
-        className="lg:hidden sticky top-0 z-30 text-white px-4 h-14 flex items-center justify-between gap-3 border-b border-white/10 shadow-sm no-print"
+        className="lg:hidden sticky top-0 z-30 text-white px-3 pt-2 pb-1 border-b border-white/10 shadow-sm no-print"
         style={{
           background:
             'linear-gradient(135deg, var(--brand-primary-deep) 0%, var(--brand-primary) 100%)',
         }}
       >
-        {renderBrand(true)}
-
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="h-11 flex items-center justify-between gap-3">
+          {renderBrand(true)}
           <button
             type="button"
             onClick={onToggleTheme}
@@ -121,7 +120,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 ? 'Switch to light mode'
                 : 'Switch to dark mode'
             }
-            className="tap-press min-w-[42px] min-h-[42px] flex items-center justify-center rounded-xl bg-white/10 hover:bg-white/16 border border-white/10"
+            className="tap-press min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl bg-white/10 hover:bg-white/16 border border-white/10 shrink-0"
           >
             {settings.theme === 'dark' ? (
               <Sun className="w-[18px] h-[18px] text-[var(--brand-accent)]" />
@@ -130,14 +129,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           </button>
         </div>
-      </header>
 
-      {/* Mobile & Tablet Bottom Tab Bar (5 Thumb-Zone Tabs) */}
-      <nav
-        aria-label="Mobile quick navigation"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-[var(--surface)]/95 backdrop-blur-lg border-t border-[var(--border-subtle)] px-1.5 pt-1 pb-[max(0.35rem,env(safe-area-inset-bottom))] shadow-[0_-10px_30px_-14px_rgba(0,0,0,0.22)] no-print"
-      >
-        <div className="grid grid-cols-5 gap-1 max-w-xl mx-auto">
+        <nav aria-label="Main navigation" className="mt-1 border-t border-white/10">
+          <div className="grid grid-cols-5 gap-1 max-w-xl mx-auto pt-1">
           {MOBILE_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
@@ -148,12 +142,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 type="button"
                 onClick={() => onSelectTab(item.id)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`tap-press relative min-h-[48px] px-1 py-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-semibold whitespace-nowrap ${
+                className={`tap-press relative min-h-[44px] px-0.5 py-1 rounded-lg flex flex-col items-center justify-center gap-0.5 text-[9.5px] sm:text-[10px] font-semibold whitespace-nowrap transition-colors ${
                   isActive
                     ? isAttend
-                      ? 'bg-[var(--brand-primary)] text-white shadow-xs'
-                      : 'text-[var(--brand-soft-text)] bg-[var(--brand-soft)]/75'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]'
+                      ? 'bg-white/15 text-white shadow-xs'
+                      : 'text-[var(--brand-accent)] bg-white/10'
+                    : 'text-white/75 hover:bg-white/10 hover:text-white'
                 }`}
               >
                 {isActive && !isAttend && (
@@ -166,19 +160,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   className={`w-[18px] h-[18px] shrink-0 ${
                     isActive && isAttend
                       ? 'text-[var(--brand-accent)]'
-                      : isActive
-                        ? 'text-[var(--brand-soft-text)]'
-                        : ''
+                      : ''
                   }`}
                 />
-                <span className="truncate max-w-full tracking-tight">
+                <span className="truncate max-w-full tracking-tight leading-none">
                   {item.mobileLabel}
                 </span>
               </button>
             );
           })}
-        </div>
-      </nav>
+          </div>
+        </nav>
+      </header>
 
       {/* Desktop Fixed Sidebar (lg+) */}
       <aside
