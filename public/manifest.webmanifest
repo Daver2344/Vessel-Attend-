@@ -1,0 +1,32 @@
+{
+  "id": "/app",
+  "name": "DEVOTION · Chapel Attendance",
+  "short_name": "DEVOTION",
+  "description": "Chapel attendance, member records, and service administration.",
+  "start_url": "/app",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#F2F4FA",
+  "theme_color": "#1E2B58",
+  "categories": ["productivity"],
+  "icons": [
+    {
+      "src": "/icons/devotion-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/devotion-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/devotion-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
