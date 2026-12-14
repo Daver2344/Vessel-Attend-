@@ -93,7 +93,7 @@ function Brand({ light = false }: { light?: boolean }) {
 
 function DashboardPreview() {
   return (
-    <div className="relative mx-auto w-full max-w-[590px] lg:mr-0" aria-label="Illustrative preview of the DEVOTION dashboard">
+    <div className="devotion-float relative mx-auto w-full max-w-[590px] lg:mr-0" aria-label="Illustrative preview of the DEVOTION dashboard">
       <div aria-hidden="true" className="absolute -inset-5 rounded-[2.5rem] bg-[#d6b66e]/15 blur-2xl" />
       <div className="relative rounded-[1.7rem] border border-white/15 bg-[#101a38] p-2.5 shadow-[0_32px_90px_-30px_rgba(13,25,55,0.6)] sm:p-3.5">
         <div className="flex h-10 items-center justify-between px-2.5 sm:px-3">
@@ -368,6 +368,8 @@ export function LandingPage() {
         html.devotion-smooth-scroll { scroll-behavior: smooth; }
         .devotion-reveal { opacity: 0; transform: translateY(18px); transition: opacity 700ms ease, transform 700ms cubic-bezier(.2,.75,.25,1); }
         .devotion-reveal.is-visible { opacity: 1; transform: translateY(0); }
+        .devotion-float { animation: devotion-float 7s ease-in-out infinite; will-change: transform; }
+        @keyframes devotion-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-7px); } }
         .devotion-menu-open { animation: devotion-menu-in 180ms ease-out both; transform-origin: top center; }
         .devotion-menu-close { animation: devotion-menu-out 180ms ease-in both; transform-origin: top center; pointer-events: none; }
         @keyframes devotion-menu-in { from { opacity: 0; transform: translateY(-7px) scale(.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
@@ -375,6 +377,7 @@ export function LandingPage() {
         @media (prefers-reduced-motion: reduce) {
           html.devotion-smooth-scroll { scroll-behavior: auto; }
           .devotion-reveal { opacity: 1; transform: none; transition: none; }
+          .devotion-float { animation: none; will-change: auto; }
           .devotion-menu-open, .devotion-menu-close { animation: none; }
         }
       `}</style>
