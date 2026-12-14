@@ -1,5 +1,6 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
+import { LandingPage } from './components/LandingPage';
 import './index.css';
 
 if ('serviceWorker' in navigator) {
@@ -8,4 +9,7 @@ if ('serviceWorker' in navigator) {
   });
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+const isApplicationPath = /^\/app\/?$/.test(window.location.pathname);
+createRoot(document.getElementById('root')!).render(
+  isApplicationPath ? <App /> : <LandingPage />,
+);
