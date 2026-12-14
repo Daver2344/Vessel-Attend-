@@ -105,7 +105,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
       {/* Sanctuary Welcome Hero */}
       <section
-        className="relative overflow-hidden rounded-2xl p-5 sm:p-8 text-white shadow-[var(--hero-shadow)] flex flex-col md:flex-row md:items-center md:justify-between gap-5 sm:gap-6 border border-white/10"
+        className="relative overflow-hidden rounded-2xl p-4 sm:p-8 text-white shadow-[var(--hero-shadow)] flex flex-col md:flex-row md:items-center md:justify-between gap-3.5 sm:gap-6 border border-white/10"
         style={{
           background:
             'linear-gradient(135deg, var(--brand-primary-deep) 0%, var(--brand-primary) 54%, var(--brand-primary-mid) 100%)',
@@ -122,7 +122,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             logoUrl={settings.logoUrl}
             alt={settings.chapelName}
             size="md"
-            className="sm:hidden ring-2 ring-[var(--brand-accent)]/45 shrink-0"
+            className="hidden ring-2 ring-[var(--brand-accent)]/45 shrink-0"
           />
           <ChapelLogo
             logoUrl={settings.logoUrl}
@@ -131,9 +131,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
             className="hidden sm:flex ring-2 ring-[var(--brand-accent)]/45 shrink-0"
           />
           <div className="space-y-1.5 min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="text-xs font-semibold tracking-wide text-[var(--brand-accent)]">
-                {settings.chapelName} · {panelLabel}
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <p className="text-[11px] sm:text-xs font-semibold tracking-wide text-[var(--brand-accent)]">
+                <span className="sm:hidden">{panelLabel} overview</span>
+                <span className="hidden sm:inline">{settings.chapelName} · {panelLabel}</span>
               </p>
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-white/15 text-[var(--brand-accent)] border border-white/20">
                 {getSemesterLabel(settings.semesterNumber, settings.semesterName)}
@@ -144,10 +145,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 </span>
               )}
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-white/10 text-white/90 border border-white/15 font-mono">
-                Today: {formatToday(settings.dateFormat)}
+                <span className="hidden sm:inline">Today: </span>{formatToday(settings.dateFormat)}
               </span>
             </div>
-            <h1 className="font-display text-2xl sm:text-3xl font-bold text-white tracking-tight text-balance">
+            <h1 className="font-display text-[1.35rem] sm:text-3xl font-bold text-white tracking-tight text-balance">
               Welcome to {settings.appName}
             </h1>
             <p className="text-xs sm:text-sm text-[var(--nav-text)]/90 max-w-xl leading-relaxed">
@@ -171,7 +172,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         <button
           type="button"
           onClick={onOpenMembers}
-          className="tap-press text-left rounded-2xl bg-[var(--surface)] border border-[var(--border-subtle)] hover:border-[var(--brand-primary)]/40 p-4 sm:p-5 shadow-[var(--card-shadow)] flex flex-col justify-between gap-2"
+          className="tap-press text-left rounded-2xl bg-[var(--surface)] border border-[var(--border-subtle)] hover:border-[var(--brand-primary)]/40 p-3.5 sm:p-5 shadow-[var(--card-shadow)] flex flex-col justify-between gap-2"
         >
           <span className="text-xs font-semibold text-[var(--text-secondary)]">
             {getGenderLabel(activePanel)} Members
@@ -189,7 +190,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         <button
           type="button"
           onClick={() => onOpenRecords()}
-          className="tap-press text-left rounded-2xl bg-[var(--surface)] border border-[var(--border-subtle)] hover:border-[var(--brand-primary)]/40 p-4 sm:p-5 shadow-[var(--card-shadow)] flex flex-col justify-between gap-2"
+          className="tap-press text-left rounded-2xl bg-[var(--surface)] border border-[var(--border-subtle)] hover:border-[var(--brand-primary)]/40 p-3.5 sm:p-5 shadow-[var(--card-shadow)] flex flex-col justify-between gap-2"
         >
           <span className="text-xs font-semibold text-[var(--text-secondary)]">
             Saved Sessions
@@ -204,7 +205,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
         </button>
 
-        <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border-subtle)] p-4 sm:p-5 shadow-[var(--card-shadow)] flex flex-col justify-between gap-2">
+        <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border-subtle)] p-3.5 sm:p-5 shadow-[var(--card-shadow)] flex flex-col justify-between gap-2">
           <span className="text-xs font-semibold text-[var(--text-secondary)]">
             Latest Turnout
           </span>
@@ -223,7 +224,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         <button
           type="button"
           onClick={() => onOpenRecords(latestSession?.id)}
-          className="tap-press text-left rounded-2xl bg-[var(--surface)] border border-[var(--border-subtle)] hover:border-[var(--brand-primary)]/40 p-4 sm:p-5 shadow-[var(--card-shadow)] flex flex-col justify-between gap-2"
+          className="tap-press text-left rounded-2xl bg-[var(--surface)] border border-[var(--border-subtle)] hover:border-[var(--brand-primary)]/40 p-3.5 sm:p-5 shadow-[var(--card-shadow)] flex flex-col justify-between gap-2"
         >
           <span className="text-xs font-semibold text-[var(--text-secondary)]">
             Most Recent Service

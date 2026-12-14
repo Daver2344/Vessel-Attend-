@@ -104,7 +104,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     <>
       {/* Mobile & Tablet Compact Top Bar (< lg) */}
       <header
-        className="lg:hidden sticky top-0 z-30 text-white px-3 pt-2 pb-1 border-b border-white/10 shadow-sm no-print"
+        className="lg:hidden sticky top-0 z-30 text-white px-3 sm:px-4 pt-[calc(env(safe-area-inset-top)+0.375rem)] pb-1 border-b border-white/10 shadow-sm no-print"
         style={{
           background:
             'linear-gradient(135deg, var(--brand-primary-deep) 0%, var(--brand-primary) 100%)',
@@ -142,7 +142,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 type="button"
                 onClick={() => onSelectTab(item.id)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`tap-press relative min-h-[44px] px-0.5 py-1 rounded-lg flex flex-col items-center justify-center gap-0.5 text-[9.5px] sm:text-[10px] font-semibold whitespace-nowrap transition-colors ${
+                className={`tap-press relative min-h-[46px] min-w-0 px-0.5 py-1 rounded-lg flex flex-col items-center justify-center gap-0.5 text-[10px] sm:text-[10.5px] font-semibold whitespace-nowrap transition-colors ${
                   isActive
                     ? isAttend
                       ? 'bg-white/15 text-white shadow-xs'

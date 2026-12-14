@@ -421,7 +421,7 @@ export function App() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col lg:flex-row app-canvas text-[var(--text-primary)]">
+    <div className="min-h-[100dvh] flex flex-col lg:flex-row app-canvas text-[var(--text-primary)]">
       <Sidebar
         activeTab={activeTab}
         onSelectTab={handleSelectTab}
@@ -433,9 +433,9 @@ export function App() {
         onToggleTheme={() => void handleToggleTheme()}
       />
 
-      <main className="flex-1 min-w-0 px-3.5 pt-4 pb-6 sm:px-6 sm:pt-6 sm:pb-8 lg:px-8 lg:py-8">
+      <main className="flex-1 min-w-0 px-3.5 pt-3 pb-[calc(4rem+env(safe-area-inset-bottom))] sm:px-6 sm:pt-6 sm:pb-8 lg:px-8 lg:py-8">
         {!loading && activeTab !== 'settings' && (
-          <div className="lg:hidden max-w-6xl mx-auto mb-4">
+          <div className="lg:hidden max-w-xl mx-auto mb-3.5 sm:mb-4">
             <div
               role="group"
               aria-label="Select member panel"
