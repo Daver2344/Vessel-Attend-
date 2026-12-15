@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ArrowDownRight,
   BarChart3,
   CalendarDays,
   Check,
@@ -18,10 +17,11 @@ import {
 import { ChapelEmblemSvg } from './ChapelLogo';
 
 const links = [
-  { label: 'Home', id: 'home' },
-  { label: 'Features', id: 'features' },
-  { label: 'About', id: 'about' },
-  { label: 'How It Works', id: 'how-it-works' },
+  { label: 'Home', href: '#home' },
+  { label: 'Features', href: '#features' },
+  { label: 'About', href: '#about' },
+  { label: 'How It Works', href: '#how-it-works' },
+  { label: 'Login', href: '/app' },
 ];
 
 const features = [
@@ -386,9 +386,9 @@ export function LandingPage() {
         <div className="relative mx-auto flex h-[68px] max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
           <Brand />
 
-          <nav aria-label="Main navigation" className="hidden items-center gap-1 md:flex">
-            {links.map((link) => (
-              <a key={link.id} href={`#${link.id}`} className="rounded-full px-4 py-2.5 text-[13px] font-semibold text-[#59627a] transition-colors hover:bg-[#f0eee8] hover:text-[#15203e]">
+          <nav aria-label="Main navigation" className="hidden items-center border-l border-[#ded8ca] pl-2 md:flex">
+            {links.map((link, index) => (
+              <a key={link.href} href={link.href} className={`border-l border-[#ded8ca] px-2.5 py-2 text-[12px] font-semibold text-[#59627a] transition-colors hover:text-[#15203e] sm:px-3 sm:text-[13px] ${index === 0 ? 'border-l-0' : ''}`}>
                 {link.label}
               </a>
             ))}
@@ -413,16 +413,15 @@ export function LandingPage() {
               aria-hidden={!menuOpen}
               className={`absolute inset-x-3 top-[calc(100%+8px)] rounded-2xl border border-[#e5e0d5] bg-white p-2 shadow-[0_24px_60px_-30px_rgba(17,27,57,0.38)] md:hidden ${menuOpen ? 'devotion-menu-open' : 'devotion-menu-close'}`}
             >
-              {links.map((link, index) => (
+              {links.map((link) => (
                 <a
-                  key={link.id}
-                  href={`#${link.id}`}
+                  key={link.href}
+                  href={link.href}
                   onClick={closeMenu}
                   tabIndex={menuOpen ? 0 : -1}
-                  className="flex min-h-[50px] items-center justify-between rounded-xl px-4 text-sm font-semibold text-[#303b57] transition-colors hover:bg-[#f6f4ee] hover:text-[#14203f] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#b7944d]"
+                  className="flex min-h-12 items-center rounded-xl px-4 text-sm font-semibold text-[#303b57] transition-colors hover:bg-[#f6f4ee] hover:text-[#14203f] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#b7944d]"
                 >
                   <span>{link.label}</span>
-                  {index === 0 ? <span className="h-1.5 w-1.5 rounded-full bg-[#c39b48]" /> : <ArrowDownRight className="h-4 w-4 text-[#a79878]" />}
                 </a>
               ))}
             </nav>
@@ -587,7 +586,7 @@ export function LandingPage() {
             </div>
             <nav aria-label="Footer navigation" className="grid grid-cols-2 gap-x-8 gap-y-3 text-xs font-medium text-white/65 sm:grid-cols-2">
               {links.map((link) => (
-                <a key={link.id} href={`#${link.id}`} className="transition-colors hover:text-[#e5c878]">{link.label}</a>
+                <a key={link.href} href={link.href} className="transition-colors hover:text-[#e5c878]">{link.label}</a>
               ))}
             </nav>
           </div>
