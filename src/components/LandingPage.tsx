@@ -304,7 +304,9 @@ function ProductPanels() {
 export function LandingPage() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuMounted, setMenuMounted] = useState(false);
+  const [hasScrolled, setHasScrolled] = useState(false);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const headerRef = useRef<HTMLDivElement>(null);
   const menuCloseTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -346,6 +348,22 @@ export function LandingPage() {
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [menuOpen]);
 
+  useEffect(() => {
+    const updateScrollState = () => setHasScrolled(window.scrollY > 12);
+    updateScrollState();
+    window.addEventListener('scroll', updateScrollState, { passive: true });
+    return () => window.removeEventListener('scroll', updateScrollState);
+  }, []);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && !headerRef.current?.contains(event.target)) closeMenu();
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [menuOpen]);
+
   const openMenu = () => {
     if (menuCloseTimerRef.current !== null) window.clearTimeout(menuCloseTimerRef.current);
     setMenuMounted(true);
@@ -374,6 +392,10 @@ export function LandingPage() {
         .devotion-menu-close { animation: devotion-menu-out 180ms ease-in both; transform-origin: top center; pointer-events: none; }
         @keyframes devotion-menu-in { from { opacity: 0; transform: translateY(-7px) scale(.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
         @keyframes devotion-menu-out { from { opacity: 1; transform: translateY(0) scale(1); } to { opacity: 0; transform: translateY(-7px) scale(.985); } }
+        @media (max-width: 639px) {
+          .devotion-float { animation: none; will-change: auto; }
+          .devotion-reveal { transition-duration: 420ms; }
+        }
         @media (prefers-reduced-motion: reduce) {
           html.devotion-smooth-scroll { scroll-behavior: auto; }
           .devotion-reveal { opacity: 1; transform: none; transition: none; }
@@ -382,13 +404,26 @@ export function LandingPage() {
         }
       `}</style>
 
-      <header className="sticky top-0 z-40 border-b border-[#e8e5dc]/80 bg-[#fbfaf7]/90 backdrop-blur-xl">
-        <div className="relative mx-auto flex h-[68px] max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
+      <header className="sticky top-0 z-40 px-3 pt-3 sm:px-5 sm:pt-4">
+        <div
+          ref={headerRef}
+          className={`relative mx-auto flex h-[58px] w-full max-w-6xl items-center justify-between rounded-full border px-3 transition-[background-color,border-color,box-shadow] duration-300 sm:h-[66px] sm:px-5 ${
+            hasScrolled || menuOpen
+              ? 'border-[#ded8ca]/90 bg-[#fffefa]/95 shadow-[0_16px_46px_-30px_rgba(17,27,57,0.44)] backdrop-blur-2xl'
+              : 'border-white/70 bg-[#fffefa]/80 shadow-[0_12px_40px_-30px_rgba(17,27,57,0.32)] backdrop-blur-xl'
+          }`}
+        >
           <Brand />
 
-          <nav aria-label="Main navigation" className="hidden items-center border-l border-[#ded8ca] pl-2 md:flex">
-            {links.map((link, index) => (
-              <a key={link.href} href={link.href} className={`border-l border-[#ded8ca] px-2.5 py-2 text-[12px] font-semibold text-[#59627a] transition-colors hover:text-[#15203e] sm:px-3 sm:text-[13px] ${index === 0 ? 'border-l-0' : ''}`}>
+          <nav aria-label="Main navigation" className="hidden items-center gap-0.5 md:flex">
+            {links.map((link) => (
+              <a
+                key={link.href}
+                href={link.href}
+                className={`inline-flex min-h-10 items-center rounded-full px-2.5 text-[11px] font-semibold transition-colors sm:px-3 sm:text-[12px] lg:px-3.5 lg:text-[13px] ${
+                  'text-[#4d5871] hover:bg-[#f4f0e6] hover:text-[#15203e]'
+                }`}
+              >
                 {link.label}
               </a>
             ))}
@@ -397,7 +432,7 @@ export function LandingPage() {
           <button
             ref={menuButtonRef}
             type="button"
-            className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-[#e7e3d9] bg-white text-[#182342] shadow-sm transition hover:border-[#c8ad71] hover:bg-[#f8f5ed] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#b7944d] md:hidden"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#e7e0d0] bg-white/90 text-[#182342] shadow-sm transition hover:border-[#c8ad71] hover:bg-[#f8f5ed] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#b7944d] md:hidden"
             aria-label={menuOpen ? 'Close navigation menu' : 'Open navigation menu'}
             aria-expanded={menuOpen}
             aria-controls="devotion-mobile-menu"
@@ -411,7 +446,7 @@ export function LandingPage() {
               id="devotion-mobile-menu"
               aria-label="Mobile navigation"
               aria-hidden={!menuOpen}
-              className={`absolute inset-x-3 top-[calc(100%+8px)] rounded-2xl border border-[#e5e0d5] bg-white p-2 shadow-[0_24px_60px_-30px_rgba(17,27,57,0.38)] md:hidden ${menuOpen ? 'devotion-menu-open' : 'devotion-menu-close'}`}
+              className={`absolute inset-x-0 top-[calc(100%+9px)] max-h-[calc(100dvh-96px)] overflow-y-auto rounded-[1.5rem] border border-[#e5e0d5]/90 bg-[#fffefa]/95 p-2 shadow-[0_24px_60px_-30px_rgba(17,27,57,0.38)] backdrop-blur-2xl md:hidden ${menuOpen ? 'devotion-menu-open' : 'devotion-menu-close'}`}
             >
               {links.map((link) => (
                 <a
@@ -443,7 +478,7 @@ export function LandingPage() {
                 <span className="h-1.5 w-1.5 rounded-full bg-[#c39b48]" />
                 Chapel attendance, thoughtfully organized
               </div>
-              <h1 className="mt-7 max-w-[12ch] font-display text-[clamp(2.8rem,7vw,5.1rem)] font-bold leading-[0.99] tracking-[-0.055em] text-[#121c39]">
+              <h1 className="mt-6 max-w-[14ch] font-display text-[clamp(2.25rem,7.5vw,5.1rem)] font-bold leading-[1.02] tracking-[-0.05em] text-[#121c39] sm:mt-7 sm:max-w-[12ch] sm:leading-[0.99]">
                 Transforming Chapel Attendance Management<span className="text-[#bc964e]">.</span>
               </h1>
               <p className="mt-6 max-w-xl text-[15px] leading-7 text-[#606b82] sm:text-[17px] sm:leading-8">
