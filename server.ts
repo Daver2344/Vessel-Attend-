@@ -666,6 +666,12 @@ export function createApiApp(): express.Express {
   });
 
   app.post('/api/access', asyncRoute(async (req, res) => {
+    if (req.body?.action === 'logout') {
+      clearAppAccessCookie(res);
+      res.json({ signedOut: true });
+      return;
+    }
+
     const configuredPassword = getAppAccessPassword();
     if (!configuredPassword) {
       res.status(503).json({

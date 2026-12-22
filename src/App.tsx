@@ -382,10 +382,11 @@ export function App() {
 
   const handleLogout = async () => {
     try {
-      const response = await fetch('/api/logout', {
+      const response = await fetch('/api/access', {
         method: 'POST',
         cache: 'no-store',
-        headers: { Accept: 'application/json' },
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'logout' }),
       });
       const result = await response.json().catch(() => null);
       if (!response.ok || result?.signedOut !== true) {
