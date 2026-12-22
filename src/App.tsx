@@ -21,6 +21,7 @@ import {
   getSavedThemePalette,
   ThemePalette,
 } from './utils/themePalette';
+import { publishPublicBranding } from './utils/publicBranding';
 import {
   bulkImportMembersApi,
   createSessionApi,
@@ -361,6 +362,7 @@ export function App() {
     try {
       const saved = await saveSettingsApi(nextSettings);
       setSettings(saved);
+      publishPublicBranding(saved);
     } catch {
       // Keep visual theme preference locally in session if DB is unavailable
     }
@@ -371,6 +373,7 @@ export function App() {
     try {
       const saved = await saveSettingsApi(next);
       setSettings(saved);
+      publishPublicBranding(saved);
       showSuccess('Settings saved.');
     } finally {
       setBusy(false);

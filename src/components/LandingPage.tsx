@@ -15,13 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { ChapelLogo } from './ChapelLogo';
-
-interface PublicBranding {
-  appName: string;
-  chapelName: string;
-  logoUrl: string;
-  theme: 'light' | 'dark';
-}
+import { PUBLIC_BRANDING_CHANNEL, PublicBranding } from '../utils/publicBranding';
 
 const DEFAULT_PUBLIC_BRANDING: PublicBranding = {
   appName: 'DEVOTION',
@@ -334,28 +328,51 @@ export function LandingPage() {
   const menuCloseTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    const controller = new AbortController();
-    void fetch('/api/public-branding', {
-      cache: 'no-store',
-      headers: { Accept: 'application/json' },
-      signal: controller.signal,
-    })
-      .then(async (response) => {
-        if (!response.ok) return null;
-        return (await response.json()) as { branding?: Partial<PublicBranding> };
-      })
-      .then((payload) => {
-        const value = payload?.branding;
-        if (!value) return;
-        setBranding({
-          appName: typeof value.appName === 'string' && value.appName.trim() ? value.appName.trim() : DEFAULT_PUBLIC_BRANDING.appName,
-          chapelName: typeof value.chapelName === 'string' && value.chapelName.trim() ? value.chapelName.trim() : DEFAULT_PUBLIC_BRANDING.chapelName,
-          logoUrl: typeof value.logoUrl === 'string' ? value.logoUrl : '',
-          theme: value.theme === 'dark' ? 'dark' : 'light',
+    let active = true;
+    const applyBranding = (value?: Partial<PublicBranding>) => {
+      if (!active || !value) return;
+      setBranding({
+        appName: typeof value.appName === 'string' && value.appName.trim() ? value.appName.trim() : DEFAULT_PUBLIC_BRANDING.appName,
+        chapelName: typeof value.chapelName === 'string' && value.chapelName.trim() ? value.chapelName.trim() : DEFAULT_PUBLIC_BRANDING.chapelName,
+        logoUrl: typeof value.logoUrl === 'string' ? value.logoUrl : '',
+        theme: value.theme === 'dark' ? 'dark' : 'light',
+      });
+    };
+    const refreshBranding = async () => {
+      try {
+        const response = await fetch('/api/public-branding', {
+          cache: 'no-store',
+          headers: { Accept: 'application/json' },
         });
-      })
-      .catch(() => undefined);
-    return () => controller.abort();
+        if (!response.ok) return;
+        const payload = await response.json() as { branding?: Partial<PublicBranding> };
+        applyBranding(payload.branding);
+      } catch {
+        // Keep the last known public branding while the network is unavailable.
+      }
+    };
+    const channel = typeof BroadcastChannel === 'undefined'
+      ? undefined
+      : new BroadcastChannel(PUBLIC_BRANDING_CHANNEL);
+    if (channel) {
+      channel.onmessage = (event: MessageEvent<{ type?: string; branding?: Partial<PublicBranding> }>) => {
+        if (event.data?.type === 'branding-updated') applyBranding(event.data.branding);
+      };
+    }
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === 'visible') void refreshBranding();
+    };
+    void refreshBranding();
+    const intervalId = window.setInterval(refreshWhenVisible, 5000);
+    window.addEventListener('focus', refreshWhenVisible);
+    document.addEventListener('visibilitychange', refreshWhenVisible);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', refreshWhenVisible);
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
+      channel?.close();
+    };
   }, []);
 
   useEffect(() => {
