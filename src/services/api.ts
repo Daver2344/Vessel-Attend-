@@ -11,12 +11,14 @@ import type { OfflineAttendanceSyncItem } from './offlineAttendance';
 export class ApiError extends Error {
   status: number;
   code?: string;
+  details?: Record<string, unknown>;
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(message: string, status: number, code?: string, details?: Record<string, unknown>) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -73,7 +75,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
       nonJsonResponseMessage ??
       `Request failed with status ${response.status}.`;
     const code = typeof body.code === 'string' ? body.code : undefined;
-    throw new ApiError(message, response.status, code);
+    throw new ApiError(message, response.status, code, body);
   }
 
   if (nonJsonResponseMessage) {
@@ -109,6 +111,16 @@ export async function fetchBootstrap(): Promise<BootstrapPayload> {
     );
   }
   return data as unknown as BootstrapPayload;
+}
+
+export async function fetchSessionsPageApi(offset: number, limit = 100): Promise<{
+  sessions: AttendanceSession[];
+  hasMore: boolean;
+}> {
+  const params = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+  return requestJson(`/api/sessions?${params.toString()}`, {
+    headers: { Accept: 'application/json' },
+  });
 }
 
 export async function saveSettingsApi(
@@ -190,15 +202,27 @@ export async function updateSessionApi(
 
 export async function syncOfflineAttendanceApi(
   items: OfflineAttendanceSyncItem[],
-): Promise<AttendanceSession[]> {
-  const res = await requestJson<{ sessions: AttendanceSession[] }>(
+): Promise<{ sessions: AttendanceSession[]; conflicts: OfflineAttendanceConflict[] }> {
+  const res = await requestJson<{ sessions: AttendanceSession[]; conflicts?: OfflineAttendanceConflict[] }>(
     '/api/offline-sync',
     {
       method: 'POST',
       body: JSON.stringify({ sessions: items }),
     },
   );
-  return res.sessions;
+  return { sessions: res.sessions, conflicts: res.conflicts ?? [] };
+}
+
+export interface OfflineAttendanceConflict {
+  sessionId: string;
+  memberId: string;
+  status: AttendanceSessionInput['records'][string] | null;
+  version: number;
+  latest: {
+    status: AttendanceSessionInput['records'][string] | null;
+    version: number;
+    updatedAt: string | null;
+  };
 }
 
 export async function deleteSessionApi(id: string): Promise<void> {

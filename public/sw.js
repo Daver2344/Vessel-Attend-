@@ -72,14 +72,22 @@ function saveAttendanceRow(db, key, value, remove = false) {
 
 function offlineSyncItem(pending) {
   const changes = {};
+  const expectedVersions = {};
   if (pending.isNew) {
     Object.assign(changes, pending.input.records);
+    for (const memberId of Object.keys(pending.input.records)) expectedVersions[memberId] = 0;
   } else {
     for (const [memberId, status] of Object.entries(pending.input.records)) {
-      if (pending.baseRecords[memberId] !== status) changes[memberId] = status;
+      if (pending.baseRecords[memberId] !== status) {
+        changes[memberId] = status;
+        expectedVersions[memberId] = pending.baseVersions?.[memberId] || 0;
+      }
     }
     for (const memberId of Object.keys(pending.baseRecords)) {
-      if (!(memberId in pending.input.records)) changes[memberId] = null;
+      if (!(memberId in pending.input.records)) {
+        changes[memberId] = null;
+        expectedVersions[memberId] = pending.baseVersions?.[memberId] || 0;
+      }
     }
   }
   return {
@@ -93,6 +101,7 @@ function offlineSyncItem(pending) {
       description: pending.input.description,
     },
     changes,
+    expectedVersions,
   };
 }
 
@@ -101,7 +110,7 @@ async function syncQueuedAttendance() {
   try {
     while (true) {
       const rows = (await readAllAttendanceRows(db)).filter(
-        (value) => value && typeof value === 'object' && 'revision' in value && 'input' in value,
+        (value) => value && typeof value === 'object' && 'revision' in value && 'input' in value && !value.syncBlocked,
       );
       if (!rows.length) return;
       const batch = rows.slice(0, 25);
@@ -111,9 +120,21 @@ async function syncQueuedAttendance() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sessions: items }),
       });
-      if (!response.ok) throw new Error(`Attendance sync failed (${response.status}).`);
+      if (!response.ok) {
+        if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
+          for (const pending of batch) {
+            const key = `pending:${pending.id}`;
+            const current = await currentAttendanceRow(db, key);
+            if (current) await saveAttendanceRow(db, key, { ...current, syncBlocked: true, syncError: `Sync needs attention (${response.status}).` });
+          }
+          return;
+        }
+        throw new Error(`Attendance sync failed (${response.status}).`);
+      }
       const body = await response.json();
       const savedSessions = body.sessions || [];
+      const conflicts = body.conflicts || [];
+      const conflictedSessions = new Set(conflicts.map((item) => item.sessionId));
       const savedIds = new Set(savedSessions.map((session) => session.id));
       if (savedIds.size !== batch.length) throw new Error('The server did not confirm every attendance session.');
 
@@ -134,6 +155,24 @@ async function syncQueuedAttendance() {
         const key = `pending:${sent.id}`;
         const current = await currentAttendanceRow(db, key);
         if (!current) continue;
+        if (conflictedSessions.has(sent.id)) {
+          // Keep conflicted data queued so the open app can show the latest
+          // server value and let the user resolve it explicitly.
+          const saved = savedSessions.find((session) => session.id === sent.id);
+          const conflictedMembers = new Set(conflicts.filter((item) => item.sessionId === sent.id).map((item) => item.memberId));
+          if (saved) {
+            const next = { ...current, baseRecords: { ...current.baseRecords }, baseVersions: { ...(current.baseVersions || {}) } };
+            for (const memberId of Object.keys(item.changes)) {
+              if (conflictedMembers.has(memberId)) continue;
+              const savedStatus = saved.records[memberId];
+              if (savedStatus === undefined) delete next.baseRecords[memberId];
+              else next.baseRecords[memberId] = savedStatus;
+              next.baseVersions[memberId] = saved.recordVersions?.[memberId] || ((item.expectedVersions[memberId] || 0) + 1);
+            }
+            await saveAttendanceRow(db, key, next);
+          }
+          continue;
+        }
         if (current.revision === sent.revision) {
           await saveAttendanceRow(db, key, undefined, true);
           continue;
@@ -142,9 +181,11 @@ async function syncQueuedAttendance() {
         for (const [memberId, status] of Object.entries(item.changes)) {
           if (status === null) delete next.baseRecords[memberId];
           else next.baseRecords[memberId] = status;
+          next.baseVersions[memberId] = (item.expectedVersions[memberId] || 0) + 1;
         }
         await saveAttendanceRow(db, key, next);
       }
+      if (conflicts.length) return;
     }
   } finally {
     db.close();

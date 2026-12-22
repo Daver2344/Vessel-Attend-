@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  LogOut,
   Palette,
   RotateCcw,
   Save,
@@ -26,6 +27,7 @@ interface SettingsViewProps {
   saving: boolean;
   onChangePalette: (palette: ThemePalette) => void;
   onSaveSettings: (next: ChapelSettings) => Promise<void>;
+  onLogout: () => Promise<void>;
 }
 
 async function resizeLogoFileToDataUrl(file: File): Promise<string> {
@@ -72,6 +74,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   saving,
   onChangePalette,
   onSaveSettings,
+  onLogout,
 }) => {
   const [form, setForm] = useState<ChapelSettings>(settings);
   const [error, setError] = useState('');
@@ -600,7 +603,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
-        <div className="pt-2 flex justify-end">
+        <div className="pt-2 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => void onLogout()}
+            className="tap-press w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl border border-[var(--border-input)] text-[var(--text-primary)] font-semibold text-sm inline-flex items-center justify-center gap-2 hover:bg-[var(--surface-hover)] transition-colors"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>Log out on this device</span>
+          </button>
           <button
             type="submit"
             disabled={saving}

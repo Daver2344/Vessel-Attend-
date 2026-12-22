@@ -127,7 +127,7 @@ export const SessionRecorder: React.FC<SessionRecorderProps> = ({
     }
     setReviewOpen(false);
     setError('');
-  }, [editingSession, activePanel]);
+  }, [editingSession?.id, activePanel]);
 
   const rollMembers = useMemo(() => {
     const recordedIds = new Set(Object.keys(records));

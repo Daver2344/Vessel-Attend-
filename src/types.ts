@@ -41,6 +41,7 @@ export interface AttendanceSession {
   date: string;
   description?: string;
   records: Record<string, AttendanceStatus>;
+  recordVersions?: Record<string, number>;
   createdAt: string;
   updatedAt?: string;
 }
@@ -51,6 +52,7 @@ export interface AttendanceSessionInput {
   date: string;
   description?: string;
   records: Record<string, AttendanceStatus>;
+  recordVersions?: Record<string, number>;
 }
 
 export interface ChapelSettings {
@@ -79,4 +81,5 @@ export interface BootstrapPayload {
   settings: ChapelSettings;
   members: Member[];
   sessions: AttendanceSession[];
+  hasMoreSessions?: boolean;
 }

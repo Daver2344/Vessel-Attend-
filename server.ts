@@ -39,6 +39,7 @@ interface AttendanceSessionDTO {
   date: string;
   description: string;
   records: Record<string, AttendanceStatus>;
+  recordVersions?: Record<string, number>;
   createdAt: string;
   updatedAt: string;
 }
@@ -70,6 +71,15 @@ interface RecordRow {
   status: AttendanceStatus;
   marked_at: string | null;
   updated_at: string | null;
+  version?: number | null;
+}
+
+interface RecordVersionRow {
+  session_id: string;
+  member_id: string;
+  version: number;
+  status: AttendanceStatus | null;
+  updated_at?: string | null;
 }
 
 interface SettingsRow {
@@ -147,6 +157,11 @@ function setAppAccessCookie(res: express.Response, expiresAt: number): void {
     'Set-Cookie',
     `${APP_ACCESS_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${APP_ACCESS_TTL_SECONDS}${secure ? '; Secure' : ''}`,
   );
+}
+
+function clearAppAccessCookie(res: express.Response): void {
+  const secure = process.env.NODE_ENV === 'production' || process.env.VERCEL === '1';
+  res.setHeader('Set-Cookie', `${APP_ACCESS_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure ? '; Secure' : ''}`);
 }
 
 const VALID_CATEGORIES = new Set<ServiceCategory>([
@@ -545,6 +560,71 @@ async function fetchAllRows<T>(
   return { data: all, error: null };
 }
 
+async function loadAttendanceSessionPage(
+  supabase: SupabaseClient,
+  offset: number,
+  limit: number,
+): Promise<{ sessions: AttendanceSessionDTO[]; hasMore: boolean }> {
+  const { data: pageRows, error: pageError } = await supabase
+    .from('attendance_sessions')
+    .select('*')
+    .order('session_date', { ascending: false })
+    .order('created_at', { ascending: false })
+    .range(offset, offset + limit);
+  if (pageError) throw pageError;
+  const hasMore = (pageRows ?? []).length > limit;
+  const sessionRows = ((pageRows ?? []).slice(0, limit)) as SessionRow[];
+  if (sessionRows.length === 0) return { sessions: [], hasMore: false };
+  const sessionIds = sessionRows.map((row) => row.id);
+  const [recordsResult, versionsResult, registry] = await Promise.all([
+    fetchAllRows<RecordRow>((from, to) => supabase
+      .from('attendance_records').select('*').in('session_id', sessionIds)
+      .order('session_id', { ascending: true }).order('member_id', { ascending: true }).range(from, to)),
+    fetchAllRows<RecordVersionRow>((from, to) => supabase
+      .from('attendance_record_versions').select('session_id, member_id, version, status, updated_at')
+      .in('session_id', sessionIds).order('session_id', { ascending: true })
+      .order('member_id', { ascending: true }).range(from, to)),
+    readPanelRegistry(supabase),
+  ]);
+  if (recordsResult.error) throw recordsResult.error;
+  if (versionsResult.error) throw versionsResult.error;
+  const recordsBySession = new Map<string, Record<string, AttendanceStatus>>();
+  const versionsBySession = new Map<string, Record<string, number>>();
+  for (const record of recordsResult.data) {
+    const records = recordsBySession.get(record.session_id) ?? {};
+    records[record.member_id] = record.status;
+    recordsBySession.set(record.session_id, records);
+  }
+  for (const version of versionsResult.data) {
+    const versions = versionsBySession.get(version.session_id) ?? {};
+    versions[version.member_id] = version.version;
+    versionsBySession.set(version.session_id, versions);
+  }
+  return {
+    sessions: sessionRows.map((row) => {
+      const records = recordsBySession.get(row.id) ?? {};
+      let panel: MemberGender = row.panel === 'female' ? 'female' : 'male';
+      if (row.panel !== 'female' && row.panel !== 'male') {
+        panel = registry.sessionPanels[row.id] ?? 'male';
+        const genders = Object.keys(records).map((id) => registry.femaleIds.includes(id) ? 'female' : 'male');
+        if (!registry.sessionPanels[row.id] && genders.length > 0 && genders.every((gender) => gender === 'female')) panel = 'female';
+      }
+      return {
+        id: row.id,
+        category: row.category,
+        panel,
+        date: row.session_date,
+        description: row.description ?? '',
+        records,
+        recordVersions: versionsBySession.get(row.id) ?? {},
+        createdAt: row.created_at ?? new Date().toISOString(),
+        updatedAt: row.updated_at ?? row.created_at ?? new Date().toISOString(),
+      };
+    }),
+    hasMore,
+  };
+}
+
 export function createApiApp(): express.Express {
   const app = express();
 
@@ -585,7 +665,7 @@ export function createApiApp(): express.Express {
     res.json({ configured: true, authenticated: expiresAt !== null, expiresAt });
   });
 
-  app.post('/api/access', (req, res) => {
+  app.post('/api/access', asyncRoute(async (req, res) => {
     const configuredPassword = getAppAccessPassword();
     if (!configuredPassword) {
       res.status(503).json({
@@ -595,25 +675,58 @@ export function createApiApp(): express.Express {
       return;
     }
 
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      res.status(503).json({ code: 'APP_ACCESS_RATE_LIMIT_UNAVAILABLE', error: 'App access is temporarily unavailable. Please try again later.' });
+      return;
+    }
+    const forwardedIp = req.headers['x-vercel-forwarded-for'] ?? req.headers['x-forwarded-for'];
+    const ip = (Array.isArray(forwardedIp) ? forwardedIp[0] : forwardedIp)?.split(',')[0]?.trim()
+      || req.socket.remoteAddress
+      || 'unknown';
+    const rateLimitKey = crypto.createHmac('sha256', configuredPassword).update(ip).digest('hex');
+    const checkLimit = await supabase.rpc('app_access_rate_limit', { p_key_hash: rateLimitKey, p_result: 'check' });
+    if (checkLimit.error) {
+      res.status(503).json({ code: 'APP_ACCESS_RATE_LIMIT_UNAVAILABLE', error: 'App access is temporarily unavailable. Please try again later.' });
+      return;
+    }
+    const rateLimitState = checkLimit.data as { allowed?: boolean; retryAfter?: number };
+    if (!rateLimitState.allowed) {
+      res.setHeader('Retry-After', String(rateLimitState.retryAfter ?? 900));
+      res.status(429).json({ code: 'APP_ACCESS_RATE_LIMITED', error: 'Too many attempts. Wait a little before trying again.' });
+      return;
+    }
+
     const suppliedPassword = typeof req.body?.password === 'string' && req.body.password.length <= 256
       ? req.body.password
       : '';
     const expectedDigest = crypto.createHash('sha256').update(configuredPassword).digest();
     const suppliedDigest = crypto.createHash('sha256').update(suppliedPassword).digest();
     if (!suppliedPassword || !crypto.timingSafeEqual(suppliedDigest, expectedDigest)) {
+      const recordFailure = await supabase.rpc('app_access_rate_limit', { p_key_hash: rateLimitKey, p_result: 'failure' });
+      if (recordFailure.error) {
+        res.status(503).json({ code: 'APP_ACCESS_RATE_LIMIT_UNAVAILABLE', error: 'App access is temporarily unavailable. Please try again later.' });
+        return;
+      }
       res.status(401).json({ code: 'APP_ACCESS_DENIED', error: 'That passphrase is not correct.' });
       return;
     }
 
+    await supabase.rpc('app_access_rate_limit', { p_key_hash: rateLimitKey, p_result: 'success' });
     const expiresAt = Math.floor(Date.now() / 1000) + APP_ACCESS_TTL_SECONDS;
     setAppAccessCookie(res, expiresAt);
     res.json({ authenticated: true, expiresAt });
+  }));
+
+  app.post('/api/logout', (_req, res) => {
+    clearAppAccessCookie(res);
+    res.json({ signedOut: true });
   });
 
   // Keep the public landing page available, but require app access before any
   // API route can return member data or make changes to attendance records.
   app.use('/api', (req, res, next) => {
-    if (req.path === '/access') return next();
+    if (req.path === '/access' || req.path === '/logout') return next();
     if (!getAppAccessPassword()) {
       res.status(503).json({
         code: 'APP_ACCESS_NOT_CONFIGURED',
@@ -627,6 +740,94 @@ export function createApiApp(): express.Express {
     }
     next();
   });
+
+  app.post('/api/attendance-records', asyncRoute(async (req, res) => {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      sendNotConfigured(res);
+      return;
+    }
+    const sessionId = cleanText(req.body?.sessionId, 100);
+    const memberId = cleanText(req.body?.memberId, 100);
+    const status = req.body?.status;
+    const expectedVersion = req.body?.expectedVersion;
+    if (!sessionId || !memberId ||
+      (status !== null && (typeof status !== 'string' || !VALID_STATUSES.has(status as AttendanceStatus))) ||
+      !Number.isSafeInteger(expectedVersion) || expectedVersion < 0) {
+      res.status(400).json({ error: 'Attendance record changes need a session, member, status, and valid version.' });
+      return;
+    }
+    const { data, error } = await supabase.rpc('set_attendance_record_status', {
+      p_session_id: sessionId,
+      p_member_id: memberId,
+      p_status: status,
+      p_expected_version: expectedVersion,
+    });
+    if (error) {
+      res.status(error.code === '42501' ? 403 : 500).json({
+        code: error.code === '42501' ? 'DATABASE_PERMISSION' : 'ATTENDANCE_SAVE_FAILED',
+        error: error.code === '42501'
+          ? 'The database denied the attendance update. Check the server database permissions.'
+          : 'Could not save this attendance change.',
+      });
+      return;
+    }
+    const result = data as { conflict?: boolean; version?: number; status?: AttendanceStatus | null; updatedAt?: string | null };
+    if (result?.conflict) {
+      res.status(409).json({
+        code: 'ATTENDANCE_CONFLICT',
+        error: 'Someone else changed this member’s attendance. Review the latest saved value before trying again.',
+        latest: { status: result.status ?? null, version: result.version ?? 0, updatedAt: result.updatedAt ?? null },
+      });
+      return;
+    }
+    res.json({ record: { sessionId, memberId, status: result.status ?? null, version: result.version ?? 0, updatedAt: result.updatedAt ?? null } });
+  }));
+
+  app.get('/api/sessions/:id/events', asyncRoute(async (req, res) => {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      sendNotConfigured(res);
+      return;
+    }
+    const sessionId = cleanText(req.params.id, 100);
+    if (!sessionId) {
+      res.status(400).json({ error: 'Session ID is required.' });
+      return;
+    }
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+    res.write('retry: 3000\n\n');
+    const channel = supabase
+      .channel(`attendance-session-${sessionId}-${crypto.randomUUID()}`)
+      .on('postgres_changes', {
+        event: '*', schema: 'public', table: 'attendance_record_versions', filter: `session_id=eq.${sessionId}`,
+      }, (payload) => {
+        const row = (payload.new && Object.keys(payload.new).length ? payload.new : payload.old) as Partial<RecordVersionRow>;
+        if (!row?.member_id) return;
+        const event = {
+          memberId: row.member_id,
+          status: payload.eventType === 'DELETE' ? null : row.status ?? null,
+          version: row.version ?? 0,
+          updatedAt: row.updated_at ?? null,
+        };
+        res.write(`event: attendance\ndata: ${JSON.stringify(event)}\n\n`);
+      })
+      .subscribe((state, error) => {
+        if (state === 'SUBSCRIBED') res.write('event: ready\ndata: {}\n\n');
+        if (state === 'CHANNEL_ERROR' || state === 'TIMED_OUT') {
+          res.write(`event: stream-error\ndata: ${JSON.stringify({ message: error?.message ?? state })}\n\n`);
+        }
+      });
+    const heartbeat = setInterval(() => res.write(': keep-alive\n\n'), 15_000);
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      void supabase.removeChannel(channel);
+    });
+  }));
 
   app.get('/api/health', (_req, res) => {
     const resolved = resolveSupabaseAdmin();
@@ -654,7 +855,7 @@ export function createApiApp(): express.Express {
     const supabase = resolved.client;
 
     try {
-      const [settingsRes, registryRes, membersRes, sessionsRes, recordsRes] = await Promise.all([
+      const [settingsRes, registryRes, membersRes, sessionPage] = await Promise.all([
         supabase.from('chapel_settings').select('*').eq('id', 'default').maybeSingle(),
         supabase.from('chapel_settings').select('logo_url').eq('id', REGISTRY_ROW_ID).maybeSingle(),
         fetchAllRows<MemberRow>((from, to) =>
@@ -665,22 +866,10 @@ export function createApiApp(): express.Express {
             .order('id', { ascending: true })
             .range(from, to),
         ),
-        supabase
-          .from('attendance_sessions')
-          .select('*')
-          .order('session_date', { ascending: false })
-          .order('created_at', { ascending: false }),
-        fetchAllRows<RecordRow>((from, to) =>
-          supabase
-            .from('attendance_records')
-            .select('*')
-            .order('id', { ascending: true })
-            .range(from, to),
-        ),
+        loadAttendanceSessionPage(supabase, 0, 100),
       ]);
 
-      const firstError =
-        settingsRes.error || membersRes.error || sessionsRes.error || recordsRes.error;
+      const firstError = settingsRes.error || membersRes.error;
       if (firstError) {
         if (
           !isSupabaseSchemaError(firstError) &&
@@ -741,65 +930,51 @@ export function createApiApp(): express.Express {
         (registryRes.data as { logo_url?: string | null } | null)?.logo_url,
       );
       const femaleIdSet = new Set(registry.femaleIds);
-
-      const recordsBySession = new Map<string, Record<string, AttendanceStatus>>();
-      for (const row of (recordsRes.data ?? []) as RecordRow[]) {
-        const existing = recordsBySession.get(row.session_id) ?? {};
-        existing[row.member_id] = row.status;
-        recordsBySession.set(row.session_id, existing);
-      }
-
       const members = ((membersRes.data ?? []) as MemberRow[]).map((row) =>
         toMemberDTO(row, femaleIdSet),
       );
-      const memberGenderById = new Map<string, MemberGender>(
-        members.map((m) => [m.id, m.gender]),
-      );
-
-      const sessions: AttendanceSessionDTO[] = (
-        (sessionsRes.data ?? []) as SessionRow[]
-      ).map((row) => {
-        const sessionRecords = recordsBySession.get(row.id) ?? {};
-        let resolvedPanel: MemberGender = 'male';
-        if (row.panel === 'female' || row.panel === 'male') {
-          resolvedPanel = row.panel;
-        } else if (registry.sessionPanels[row.id]) {
-          resolvedPanel = registry.sessionPanels[row.id];
-        } else {
-          const recordedGenders = Object.keys(sessionRecords)
-            .map((mid) => memberGenderById.get(mid))
-            .filter((g): g is MemberGender => Boolean(g));
-          if (
-            recordedGenders.length > 0 &&
-            recordedGenders.every((g) => g === 'female')
-          ) {
-            resolvedPanel = 'female';
-          }
-        }
-        return {
-          id: row.id,
-          category: row.category,
-          panel: resolvedPanel,
-          date: row.session_date,
-          description: row.description ?? '',
-          records: sessionRecords,
-          createdAt: row.created_at ?? new Date().toISOString(),
-          updatedAt: row.updated_at ?? row.created_at ?? new Date().toISOString(),
-        };
-      });
 
       res.json({
         supabaseConfigured: true,
         schemaReady: true,
         settings: toSettingsDTO((settingsRes.data as SettingsRow | null) ?? null, registry),
         members,
-        sessions,
+        sessions: sessionPage.sessions,
+        hasMoreSessions: sessionPage.hasMore,
       });
     } catch (error) {
+      if (isSupabaseSchemaError(error as { code?: string; message?: string })) {
+        res.json({
+          code: 'SCHEMA_NOT_INITIALIZED',
+          error: 'Apply the safe attendance concurrency migration in supabase/migrations before using attendance.',
+          supabaseConfigured: true,
+          schemaReady: false,
+          settings: DEFAULT_SETTINGS,
+          members: [],
+          sessions: [],
+        });
+        return;
+      }
       const message = error instanceof Error ? error.message : 'Failed to load data';
       res.status(500).json({ error: message });
     }
   });
+
+  app.get('/api/sessions', asyncRoute(async (req, res) => {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      sendNotConfigured(res);
+      return;
+    }
+    const offset = Number(req.query.offset ?? 0);
+    const limit = Number(req.query.limit ?? 100);
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
+      res.status(400).json({ error: 'Session page must use a valid offset and a limit from 1 to 200.' });
+      return;
+    }
+    const page = await loadAttendanceSessionPage(supabase, offset, limit);
+    res.json(page);
+  }));
 
   app.put('/api/settings', async (req, res) => {
     const supabase = getSupabaseAdmin();
@@ -1309,6 +1484,7 @@ export function createApiApp(): express.Express {
     }
     const validMemberIds = new Set(memberRows.map((row) => row.id));
     const savedSessions: AttendanceSessionDTO[] = [];
+    const conflicts: Array<{ sessionId: string; memberId: string; status: AttendanceStatus | null; version: number; latest: { status: AttendanceStatus | null; version: number; updatedAt: string | null } }> = [];
 
     for (const raw of items) {
       if (!raw || typeof raw !== 'object') {
@@ -1331,14 +1507,23 @@ export function createApiApp(): express.Express {
         return;
       }
 
-      const parsedChanges: Record<string, AttendanceStatus> = {};
-      const removedIds: string[] = [];
+      const parsedChanges: Record<string, AttendanceStatus | null> = {};
+      const expectedVersions = item.expectedVersions;
+      if (!expectedVersions || typeof expectedVersions !== 'object' || Array.isArray(expectedVersions)) {
+        res.status(400).json({ error: 'Offline attendance changes need their saved record versions.' });
+        return;
+      }
       for (const [memberId, value] of Object.entries(changes as Record<string, unknown>)) {
         if (!validMemberIds.has(memberId)) {
           res.status(400).json({ error: 'An offline attendance mark refers to an unknown member.' });
           return;
         }
-        if (value === null) removedIds.push(memberId);
+        if (!Number.isSafeInteger((expectedVersions as Record<string, unknown>)[memberId]) ||
+          ((expectedVersions as Record<string, number>)[memberId] < 0)) {
+          res.status(400).json({ error: 'An offline attendance mark has an invalid record version.' });
+          return;
+        }
+        if (value === null) parsedChanges[memberId] = null;
         else if (typeof value === 'string' && VALID_STATUSES.has(value as AttendanceStatus)) {
           parsedChanges[memberId] = value as AttendanceStatus;
         } else {
@@ -1385,34 +1570,42 @@ export function createApiApp(): express.Express {
         }
       }
 
-      if (removedIds.length) {
-        const { error } = await supabase.from('attendance_records').delete()
-          .eq('session_id', id).in('member_id', removedIds);
+      for (const [memberId, nextStatus] of Object.entries(parsedChanges)) {
+        const { data: result, error } = await supabase.rpc('set_attendance_record_status', {
+          p_session_id: id,
+          p_member_id: memberId,
+          p_status: nextStatus,
+          p_expected_version: (expectedVersions as Record<string, number>)[memberId],
+        });
         if (error) {
-          res.status(500).json({ error: error.message });
+          res.status(error.code === '42501' ? 403 : 500).json({
+            code: error.code === '42501' ? 'DATABASE_PERMISSION' : 'OFFLINE_SYNC_FAILED',
+            error: error.code === '42501'
+              ? 'The database denied an offline attendance update. The change remains saved on this device.'
+              : 'The database could not apply an offline attendance update. The change remains saved on this device.',
+          });
           return;
         }
-      }
-      const rows = Object.entries(parsedChanges).map(([memberId, status]) => ({
-        id: crypto.randomUUID(), session_id: id, member_id: memberId,
-        status, marked_at: now, updated_at: now,
-      }));
-      if (rows.length) {
-        const { error } = await supabase.from('attendance_records')
-          .upsert(rows, { onConflict: 'session_id,member_id' });
-        if (error) {
-          res.status(500).json({ error: error.message });
-          return;
+        const saved = result as { conflict?: boolean; version?: number; status?: AttendanceStatus | null; updatedAt?: string | null };
+        if (saved.conflict) {
+          conflicts.push({
+            sessionId: id,
+            memberId,
+            status: nextStatus,
+            version: (expectedVersions as Record<string, number>)[memberId],
+            latest: { status: saved.status ?? null, version: saved.version ?? 0, updatedAt: saved.updatedAt ?? null },
+          });
         }
       }
 
-      const [{ data: recordRows, error: recordError }, { data: sessionRow, error: sessionError }] =
+      const [{ data: recordRows, error: recordError }, { data: versionRows, error: versionError }, { data: sessionRow, error: sessionError }] =
         await Promise.all([
           supabase.from('attendance_records').select('member_id, status').eq('session_id', id),
+          supabase.from('attendance_record_versions').select('member_id, version').eq('session_id', id),
           supabase.from('attendance_sessions').select('*').eq('id', id).single(),
         ]);
-      if (recordError || sessionError) {
-        res.status(500).json({ error: recordError?.message ?? sessionError?.message ?? 'Could not read synced attendance.' });
+      if (recordError || versionError || sessionError) {
+        res.status(500).json({ error: recordError?.message ?? versionError?.message ?? sessionError?.message ?? 'Could not read synced attendance.' });
         return;
       }
       const row = sessionRow as SessionRow;
@@ -1421,10 +1614,11 @@ export function createApiApp(): express.Express {
         id, category: row.category, panel: panel.value ?? registry?.sessionPanels[id] ?? 'male',
         date: row.session_date, description: row.description ?? '',
         records: Object.fromEntries((recordRows ?? []).map((record) => [record.member_id, record.status as AttendanceStatus])),
+        recordVersions: Object.fromEntries((versionRows ?? []).map((record) => [record.member_id, record.version as number])),
         createdAt: row.created_at ?? now, updatedAt: row.updated_at ?? now,
       });
     }
-    res.json({ sessions: savedSessions });
+    res.json({ sessions: savedSessions, conflicts });
   });
 
   app.post('/api/sessions', async (req, res) => {
@@ -1509,23 +1703,22 @@ export function createApiApp(): express.Express {
 
     const recordEntries = Object.entries(parsedRecords.records);
     if (recordEntries.length > 0) {
-      const recordRows = recordEntries.map(([memberId, status]) => ({
-        id: crypto.randomUUID(),
-        session_id: sessionId,
-        member_id: memberId,
-        status,
-        marked_at: now,
-        updated_at: now,
-      }));
-
-      const { error: recordsError } = await supabase
-        .from('attendance_records')
-        .upsert(recordRows, { onConflict: 'session_id,member_id' });
-
-      if (recordsError) {
-        await supabase.from('attendance_sessions').delete().eq('id', sessionId);
-        res.status(500).json({ error: recordsError.message });
-        return;
+      for (const [memberId, status] of recordEntries) {
+        const { data: savedRecord, error: recordError } = await supabase.rpc('set_attendance_record_status', {
+          p_session_id: sessionId,
+          p_member_id: memberId,
+          p_status: status,
+          p_expected_version: 0,
+        });
+        if (recordError || (savedRecord as { conflict?: boolean } | null)?.conflict) {
+          await supabase.from('attendance_sessions').delete().eq('id', sessionId);
+          res.status(recordError?.code === '42501' ? 403 : 500).json({
+            error: recordError?.code === '42501'
+              ? 'The database denied saving the attendance records.'
+              : 'Could not save the attendance records.',
+          });
+          return;
+        }
       }
     }
 
@@ -1648,51 +1841,44 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const { data: existingRecordRows, error: fetchRecordsError } = await supabase
-      .from('attendance_records')
-      .select('member_id')
-      .eq('session_id', sessionId);
-
-    if (fetchRecordsError) {
-      res.status(500).json({ error: fetchRecordsError.message });
+    const expectedVersions = req.body?.recordVersions;
+    if (!expectedVersions || typeof expectedVersions !== 'object' || Array.isArray(expectedVersions)) {
+      res.status(400).json({ error: 'Reload this attendance session before saving corrections.' });
       return;
     }
-
-    const nextMemberIds = new Set(Object.keys(parsedRecords.records));
-    const removedMemberIds = (existingRecordRows ?? [])
-      .map((row) => row.member_id)
-      .filter((memberId) => !nextMemberIds.has(memberId));
-
-    if (removedMemberIds.length > 0) {
-      const { error: deleteError } = await supabase
-        .from('attendance_records')
-        .delete()
-        .eq('session_id', sessionId)
-        .in('member_id', removedMemberIds);
-      if (deleteError) {
-        res.status(500).json({ error: deleteError.message });
-        return;
-      }
+    const [{ data: existingRecordRows, error: fetchRecordsError }, { data: currentVersionRows, error: fetchVersionsError }] = await Promise.all([
+      supabase.from('attendance_records').select('member_id, status').eq('session_id', sessionId),
+      supabase.from('attendance_record_versions').select('member_id, version').eq('session_id', sessionId),
+    ]);
+    if (fetchRecordsError || fetchVersionsError) {
+      res.status(500).json({ error: fetchRecordsError?.message ?? fetchVersionsError?.message ?? 'Could not read attendance versions.' });
+      return;
     }
-
-    const entries = Object.entries(parsedRecords.records);
-    if (entries.length > 0) {
-      const upsertRows = entries.map(([memberId, status]) => ({
-        id: crypto.randomUUID(),
-        session_id: sessionId,
-        member_id: memberId,
-        status,
-        marked_at: now,
-        updated_at: now,
-      }));
-      const { error: upsertError } = await supabase
-        .from('attendance_records')
-        .upsert(upsertRows, { onConflict: 'session_id,member_id' });
-
-      if (upsertError) {
-        res.status(500).json({ error: upsertError.message });
+    const existingRecords = Object.fromEntries((existingRecordRows ?? []).map((item) => [item.member_id, item.status as AttendanceStatus]));
+    const currentVersions = Object.fromEntries((currentVersionRows ?? []).map((item) => [item.member_id, item.version as number]));
+    const targetIds = new Set([...Object.keys(existingRecords), ...Object.keys(parsedRecords.records)]);
+    const conflicts: Array<{ memberId: string; latestStatus: AttendanceStatus | null; latestVersion: number }> = [];
+    for (const memberId of targetIds) {
+      const previousStatus = existingRecords[memberId] ?? null;
+      const nextStatus = parsedRecords.records[memberId] ?? null;
+      if (previousStatus === nextStatus) continue;
+      const expectedVersion = (expectedVersions as Record<string, unknown>)[memberId];
+      if (!Number.isSafeInteger(expectedVersion) || (expectedVersion as number) < 0) {
+        res.status(400).json({ error: 'Attendance correction is missing a valid record version.' });
         return;
       }
+      const { data: result, error: saveError } = await supabase.rpc('set_attendance_record_status', {
+        p_session_id: sessionId,
+        p_member_id: memberId,
+        p_status: nextStatus,
+        p_expected_version: expectedVersion,
+      });
+      if (saveError) {
+        res.status(saveError.code === '42501' ? 403 : 500).json({ error: saveError.code === '42501' ? 'The database denied this attendance correction.' : 'Could not save an attendance correction.' });
+        return;
+      }
+      const outcome = result as { conflict?: boolean; status?: AttendanceStatus | null; version?: number };
+      if (outcome.conflict) conflicts.push({ memberId, latestStatus: outcome.status ?? null, latestVersion: outcome.version ?? 0 });
     }
 
     if (!hasNativePanelCol) {
@@ -1702,6 +1888,21 @@ export function createApiApp(): express.Express {
     }
 
     const row = updatedSession as SessionRow;
+    const [{ data: latestRecordRows }, { data: latestVersionRows }] = await Promise.all([
+      supabase.from('attendance_records').select('member_id, status').eq('session_id', sessionId),
+      supabase.from('attendance_record_versions').select('member_id, version').eq('session_id', sessionId),
+    ]);
+    const latestRecords = Object.fromEntries((latestRecordRows ?? []).map((item) => [item.member_id, item.status as AttendanceStatus]));
+    const latestVersions = Object.fromEntries((latestVersionRows ?? []).map((item) => [item.member_id, item.version as number]));
+    if (conflicts.length) {
+      res.status(409).json({
+        code: 'ATTENDANCE_CONFLICT',
+        error: 'Some attendance marks changed while you were editing. The latest saved values are shown for review.',
+        conflicts,
+        session: { id: sessionId, records: latestRecords, recordVersions: latestVersions },
+      });
+      return;
+    }
     res.json({
       session: {
         id: row.id,
@@ -1709,7 +1910,8 @@ export function createApiApp(): express.Express {
         panel: parsedPanel.value,
         date: row.session_date,
         description: row.description ?? '',
-        records: parsedRecords.records,
+        records: latestRecords,
+        recordVersions: latestVersions,
         createdAt: row.created_at ?? now,
         updatedAt: row.updated_at ?? now,
       },

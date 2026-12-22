@@ -1,4 +1,8 @@
 {
+  "functions": {
+    "api/sessions.ts": { "maxDuration": 300 },
+    "api/sessions/[id].ts": { "maxDuration": 300 }
+  },
   "rewrites": [
     { "source": "/app", "destination": "/index.html" },
     { "source": "/app/", "destination": "/index.html" }

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays,
   CalendarRange,
@@ -42,6 +42,7 @@ import {
   getStatusLabel,
 } from '../utils/formatters';
 import { ConfirmDialog } from './ConfirmDialog';
+import { ApiError } from '../services/api';
 
 interface HistoryViewProps {
   activePanel: MemberGender;
@@ -51,10 +52,19 @@ interface HistoryViewProps {
   settings: ChapelSettings;
   initialSessionId?: string | null;
   busy: boolean;
+  hasMoreSessions: boolean;
+  loadingMoreSessions: boolean;
+  onLoadMoreSessions: () => void;
   onSaveSessionCorrections: (
     id: string,
     input: AttendanceSessionInput,
   ) => Promise<void>;
+  onRemoteAttendanceRecord: (
+    sessionId: string,
+    memberId: string,
+    status: AttendanceStatus | null,
+    version: number,
+  ) => void;
   onEditFullSession: (session: AttendanceSession) => void;
   onDeleteSession: (id: string) => Promise<void>;
   onClearInitialSession: () => void;
@@ -78,7 +88,11 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   settings,
   initialSessionId,
   busy,
+  hasMoreSessions,
+  loadingMoreSessions,
+  onLoadMoreSessions,
   onSaveSessionCorrections,
+  onRemoteAttendanceRecord,
   onEditFullSession,
   onDeleteSession,
   onClearInitialSession,
@@ -98,9 +112,55 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const [draftRecords, setDraftRecords] = useState<
     Record<string, AttendanceStatus>
   >({});
+  const activeSessionRef = useRef<AttendanceSession | null>(activeSession);
+  const draftRecordsRef = useRef(draftRecords);
+  useEffect(() => { activeSessionRef.current = activeSession; }, [activeSession]);
+  useEffect(() => { draftRecordsRef.current = draftRecords; }, [draftRecords]);
+
+  useEffect(() => {
+    if (!activeSession) return;
+    const sessionId = activeSession.id;
+    const source = new EventSource(`/api/sessions/${encodeURIComponent(sessionId)}/events`);
+    source.addEventListener('attendance', (message) => {
+      try {
+        const update = JSON.parse((message as MessageEvent<string>).data) as {
+          memberId?: string;
+          status?: AttendanceStatus | null;
+          version?: number;
+        };
+        if (!update.memberId || !Number.isSafeInteger(update.version)) return;
+        const current = activeSessionRef.current;
+        if (!current || current.id !== sessionId) return;
+        const previousStatus = current.records[update.memberId] ?? null;
+        const remoteStatus = update.status ?? null;
+        const records = { ...current.records };
+        if (remoteStatus === null) delete records[update.memberId];
+        else records[update.memberId] = remoteStatus;
+        const nextSession = {
+          ...current,
+          records,
+          recordVersions: { ...(current.recordVersions ?? {}), [update.memberId]: update.version as number },
+        };
+        activeSessionRef.current = nextSession;
+        setActiveSession(nextSession);
+        if ((draftRecordsRef.current[update.memberId] ?? null) === previousStatus) {
+          const nextDraft = { ...draftRecordsRef.current };
+          if (remoteStatus === null) delete nextDraft[update.memberId];
+          else nextDraft[update.memberId] = remoteStatus;
+          draftRecordsRef.current = nextDraft;
+          setDraftRecords(nextDraft);
+        }
+        onRemoteAttendanceRecord(sessionId, update.memberId, remoteStatus, update.version as number);
+      } catch {
+        // Ignore an invalid event and keep listening for later updates.
+      }
+    });
+    return () => source.close();
+  }, [activeSession?.id, onRemoteAttendanceRecord]);
   const [modalSearch, setModalSearch] = useState('');
   const [modalError, setModalError] = useState('');
   const [modalSaved, setModalSaved] = useState('');
+  const [recordConflicts, setRecordConflicts] = useState<Array<{ memberId: string; latestStatus: AttendanceStatus | null; latestVersion: number }>>([]);
 
   const [memberHistoryTarget, setMemberHistoryTarget] = useState<Member | null>(
     null,
@@ -127,6 +187,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       setModalSearch('');
       setModalError('');
       setModalSaved('');
+      setRecordConflicts([]);
     }
     onClearInitialSession();
   }, [initialSessionId, sessions, onClearInitialSession]);
@@ -179,11 +240,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   };
 
   const openSessionDetail = (session: AttendanceSession) => {
+    activeSessionRef.current = session;
+    draftRecordsRef.current = { ...session.records };
     setActiveSession(session);
     setDraftRecords({ ...session.records });
     setModalSearch('');
     setModalError('');
     setModalSaved('');
+    setRecordConflicts([]);
   };
 
   const modalMembers = useMemo(() => {
@@ -211,6 +275,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
   const handleSaveCorrections = async () => {
     if (!activeSession) return;
+    if (recordConflicts.length > 0) {
+      setModalError('Review each conflict below, then save again.');
+      return;
+    }
     setModalError('');
     setModalSaved('');
     try {
@@ -220,12 +288,27 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         date: activeSession.date,
         description: activeSession.description ?? '',
         records: draftRecords,
+        recordVersions: activeSession.recordVersions ?? {},
       });
       setActiveSession((prev) =>
         prev ? { ...prev, records: { ...draftRecords } } : null,
       );
       setModalSaved('Attendance corrections saved.');
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'ATTENDANCE_CONFLICT' && err.details) {
+        const latestSession = err.details.session as Partial<AttendanceSession> | undefined;
+        const conflicts = Array.isArray(err.details.conflicts)
+          ? err.details.conflicts as Array<{ memberId: string; latestStatus: AttendanceStatus | null; latestVersion: number }>
+          : [];
+        if (latestSession?.records && latestSession.recordVersions) {
+          const refreshed = { ...activeSession, ...latestSession } as AttendanceSession;
+          activeSessionRef.current = refreshed;
+          setActiveSession(refreshed);
+          setRecordConflicts(conflicts);
+          setModalError('Some marks changed while you were editing. Review the latest values below. Your edits are still in the form.');
+          return;
+        }
+      }
       setModalError(
         err instanceof Error ? err.message : 'Failed to save corrections.',
       );
@@ -475,6 +558,18 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 Clear filters
               </button>
             )}
+          </div>
+        )}
+        {hasMoreSessions && (
+          <div className="border-t border-[var(--border-subtle)] p-3 flex justify-center">
+            <button
+              type="button"
+              onClick={onLoadMoreSessions}
+              disabled={loadingMoreSessions}
+              className="tap-press min-h-[42px] rounded-xl border border-[var(--border-input)] px-4 text-xs font-semibold text-[var(--text-primary)] disabled:opacity-60"
+            >
+              {loadingMoreSessions ? 'Loading older records…' : 'Load older attendance records'}
+            </button>
           </div>
         )}
       </section>
@@ -744,6 +839,38 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                   {modalError}
                 </p>
               )}
+              {recordConflicts.map((conflict) => {
+                const member = memberMap.get(conflict.memberId);
+                const draftStatus = draftRecords[conflict.memberId] ?? null;
+                const describe = (status: AttendanceStatus | null) => status ? getStatusLabel(status) : 'Unmarked';
+                return (
+                  <div key={conflict.memberId} className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-amber-950 dark:border-amber-700 dark:bg-amber-950/30 dark:text-amber-100">
+                    <p className="text-xs font-bold">{member?.fullName ?? 'Member'} changed in another session</p>
+                    <p className="mt-1 text-xs">Your edit: <strong>{describe(draftStatus)}</strong> · Latest saved: <strong>{describe(conflict.latestStatus)}</strong></p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setRecordConflicts((current) => current.filter((item) => item.memberId !== conflict.memberId))}
+                        className="min-h-[36px] rounded-lg bg-[var(--brand-primary)] px-3 text-xs font-semibold text-white"
+                      >Keep my edit</button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftRecords((current) => {
+                            const next = { ...current };
+                            if (conflict.latestStatus === null) delete next[conflict.memberId];
+                            else next[conflict.memberId] = conflict.latestStatus;
+                            draftRecordsRef.current = next;
+                            return next;
+                          });
+                          setRecordConflicts((current) => current.filter((item) => item.memberId !== conflict.memberId));
+                        }}
+                        className="min-h-[36px] rounded-lg border border-amber-400 px-3 text-xs font-semibold"
+                      >Use latest saved</button>
+                    </div>
+                  </div>
+                );
+              })}
               {modalSaved && (
                 <p className="text-xs text-emerald-700 dark:text-emerald-300 font-semibold">
                   {modalSaved}

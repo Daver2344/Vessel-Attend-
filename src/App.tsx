@@ -26,18 +26,26 @@ import {
   deleteMemberApi,
   deleteSessionApi,
   fetchBootstrap,
+  fetchSessionsPageApi,
   saveSettingsApi,
   updateMemberApi,
   updateSessionApi,
   syncOfflineAttendanceApi,
+  ApiError,
+  OfflineAttendanceConflict,
 } from './services/api';
 import {
   acknowledgePendingSession,
+  acknowledgePendingChanges,
   cacheBootstrap,
+  blockPendingSession,
+  clearCachedBootstrap,
   deleteCachedSession,
   mergePendingWithServer,
   makeLocalSession,
   queueAttendanceSession,
+  resolvePendingRecordConflict,
+  retryBlockedPendingSessions,
   readCachedBootstrap,
   readPendingSessions,
   toSyncItem,
@@ -59,7 +67,13 @@ export function App() {
   const [isOnline, setIsOnline] = useState(() => navigator.onLine);
   const [isSyncingOffline, setIsSyncingOffline] = useState(false);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [hasMoreSessions, setHasMoreSessions] = useState(false);
+  const [loadingMoreSessions, setLoadingMoreSessions] = useState(false);
+  const [sessionOffset, setSessionOffset] = useState(0);
   const [offlineSyncFailed, setOfflineSyncFailed] = useState(false);
+  const [offlineSyncError, setOfflineSyncError] = useState('');
+  const [syncConflicts, setSyncConflicts] = useState<OfflineAttendanceConflict[]>([]);
+  const syncRetryAttemptRef = useRef(0);
   const syncLockRef = useRef(false);
   const syncTimerRef = useRef<number | null>(null);
 
@@ -113,6 +127,8 @@ export function App() {
     setSetupError(payload.error);
     setSettings(payload.settings);
     setMembers(payload.members);
+    setHasMoreSessions(Boolean(payload.hasMoreSessions));
+    setSessionOffset(payload.sessions.length);
     const pending = await readPendingSessions().catch(() => []);
     setPendingSyncCount(pending.length);
     const merged = new Map(payload.sessions.map((session) => [session.id, session]));
@@ -149,6 +165,48 @@ export function App() {
     void loadData();
   }, [loadData]);
 
+  const handleRemoteAttendanceRecord = useCallback((
+    sessionId: string,
+    memberId: string,
+    status: AttendanceSession['records'][string] | null,
+    version: number,
+  ) => {
+    const mergeRecord = (session: AttendanceSession): AttendanceSession => {
+      if (session.id !== sessionId) return session;
+      const records = { ...session.records };
+      if (status === null) delete records[memberId];
+      else records[memberId] = status;
+      return {
+        ...session,
+        records,
+        recordVersions: { ...(session.recordVersions ?? {}), [memberId]: version },
+      };
+    };
+    setSessions((current) => current.map(mergeRecord));
+    setEditingSession((current) => current ? mergeRecord(current) : current);
+  }, []);
+
+  useEffect(() => {
+    const sessionId = editingSession?.id ?? selectedRecordSessionId;
+    if (!sessionId) return;
+    const source = new EventSource(`/api/sessions/${encodeURIComponent(sessionId)}/events`);
+    source.addEventListener('attendance', (message) => {
+      try {
+        const update = JSON.parse((message as MessageEvent<string>).data) as {
+          memberId?: string;
+          status?: AttendanceSession['records'][string] | null;
+          version?: number;
+        };
+        if (update.memberId && Number.isSafeInteger(update.version)) {
+          handleRemoteAttendanceRecord(sessionId, update.memberId, update.status ?? null, update.version as number);
+        }
+      } catch {
+        // Ignore a malformed event and keep the stream open for later updates.
+      }
+    });
+    return () => source.close();
+  }, [editingSession?.id, selectedRecordSessionId, handleRemoteAttendanceRecord]);
+
   const runPendingSync = useCallback(async () => {
     if (!navigator.onLine || syncLockRef.current) return;
     syncLockRef.current = true;
@@ -156,16 +214,34 @@ export function App() {
     setOfflineSyncFailed(false);
     try {
       while (navigator.onLine) {
-        const pending = await readPendingSessions();
+        const pending = (await readPendingSessions()).filter((item) => !item.syncBlocked);
         if (pending.length === 0) break;
         const batch = pending.slice(0, 25);
         const syncItems = batch.map(toSyncItem);
-        const savedSessions = await syncOfflineAttendanceApi(syncItems);
-        const savedById = new Map(savedSessions.map((session) => [session.id, session]));
+        const result = await syncOfflineAttendanceApi(syncItems);
+        const savedById = new Map(result.sessions.map((session) => [session.id, session]));
+        const conflictsBySession = new Set(result.conflicts.map((conflict) => conflict.sessionId));
         for (const [index, sent] of batch.entries()) {
           const saved = savedById.get(sent.id);
           if (!saved) throw new Error('The server did not confirm every attendance session.');
           await updateCachedSession(saved);
+          if (conflictsBySession.has(sent.id)) {
+            const conflictsForSession = result.conflicts.filter((conflict) => conflict.sessionId === sent.id);
+            await acknowledgePendingChanges(
+              syncItems[index],
+              saved,
+              new Set(conflictsForSession.map((conflict) => conflict.memberId)),
+            );
+            const latestPending = await readPendingSessions();
+            const pendingItem = latestPending.find((item) => item.id === sent.id);
+            if (pendingItem) {
+              setSessions((current) => [
+                mergePendingWithServer(saved, pendingItem),
+                ...current.filter((session) => session.id !== saved.id),
+              ]);
+            }
+            continue;
+          }
           const remaining = await acknowledgePendingSession(syncItems[index], saved);
           setSessions((current) => {
             const result = current.filter((session) => session.id !== saved.id);
@@ -173,15 +249,37 @@ export function App() {
             return result;
           });
         }
+        if (result.conflicts.length) {
+          for (const sessionId of conflictsBySession) {
+            await blockPendingSession(sessionId, 'Attendance conflict needs review.');
+          }
+          setSyncConflicts((current) => {
+            const next = new Map(current.map((item) => [`${item.sessionId}:${item.memberId}`, item]));
+            for (const item of result.conflicts) next.set(`${item.sessionId}:${item.memberId}`, item);
+            return [...next.values()];
+          });
+          setOfflineSyncFailed(true);
+          setOfflineSyncError('Attendance conflict needs review.');
+          break;
+        }
         setPendingSyncCount((await readPendingSessions()).length);
       }
       setPendingSyncCount((await readPendingSessions()).length);
-    } catch {
+      if ((await readPendingSessions()).length === 0) syncRetryAttemptRef.current = 0;
+      setOfflineSyncError('');
+    } catch (err) {
       setOfflineSyncFailed(true);
       setPendingSyncCount((await readPendingSessions().catch(() => [])).length);
-      if (navigator.onLine) {
+      const permanent = err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429;
+      setOfflineSyncError(err instanceof Error ? err.message : 'Attendance sync failed.');
+      if (permanent) {
+        const pending = await readPendingSessions().catch(() => []);
+        for (const item of pending) await blockPendingSession(item.id, err instanceof Error ? err.message : 'Attendance sync failed.');
+      } else if (navigator.onLine) {
+        syncRetryAttemptRef.current += 1;
+        const retryDelay = Math.min(5 * 60_000, 5_000 * 2 ** Math.min(syncRetryAttemptRef.current - 1, 6));
         if (syncTimerRef.current !== null) window.clearTimeout(syncTimerRef.current);
-        syncTimerRef.current = window.setTimeout(() => void runPendingSync(), 15_000);
+        syncTimerRef.current = window.setTimeout(() => void runPendingSync(), retryDelay);
       }
     } finally {
       syncLockRef.current = false;
@@ -193,6 +291,22 @@ export function App() {
     if (syncTimerRef.current !== null) window.clearTimeout(syncTimerRef.current);
     syncTimerRef.current = window.setTimeout(() => void runPendingSync(), delay);
   }, [runPendingSync]);
+
+  const resolveSyncConflict = async (conflict: OfflineAttendanceConflict, keepLocal: boolean) => {
+    const chosenStatus = keepLocal ? conflict.status : conflict.latest.status;
+    await resolvePendingRecordConflict(
+      conflict.sessionId,
+      conflict.memberId,
+      chosenStatus,
+      conflict.latest.status,
+      conflict.latest.version,
+    );
+    setSyncConflicts((current) => current.filter((item) => item !== conflict));
+    setOfflineSyncFailed(false);
+    setOfflineSyncError('');
+    setPendingSyncCount((await readPendingSessions()).length);
+    schedulePendingSync(0);
+  };
 
   useEffect(() => {
     const onOnline = () => {
@@ -271,6 +385,33 @@ export function App() {
       showSuccess('Settings saved.');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await fetch('/api/logout', { method: 'POST', cache: 'no-store' }).catch(() => undefined);
+    try { localStorage.removeItem('vhm-app-unlocked-on-device-v1'); } catch { /* Ignore unavailable browser storage. */ }
+    await clearCachedBootstrap().catch(() => undefined);
+    window.location.assign('/app');
+  };
+
+  const handleLoadMoreSessions = async () => {
+    if (loadingMoreSessions || !hasMoreSessions) return;
+    setLoadingMoreSessions(true);
+    try {
+      const page = await fetchSessionsPageApi(sessionOffset, 100);
+      setSessions((current) => {
+        const byId = new Map(current.map((session) => [session.id, session]));
+        for (const session of page.sessions) byId.set(session.id, session);
+        return [...byId.values()];
+      });
+      setSessionOffset((current) => current + page.sessions.length);
+      setHasMoreSessions(page.hasMore);
+      void updateCachedBootstrap({ sessions: [...sessions, ...page.sessions], hasMoreSessions: page.hasMore });
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Could not load older attendance records.');
+    } finally {
+      setLoadingMoreSessions(false);
     }
   };
 
@@ -530,12 +671,48 @@ export function App() {
               {!isOnline
                 ? `Offline · saved on this device${pendingSyncCount ? ` · ${pendingSyncCount} queued` : ''}`
                 : offlineSyncFailed
-                  ? `Saved · retrying sync (${pendingSyncCount} queued)`
+                  ? `Saved · sync needs attention (${pendingSyncCount} queued)`
                   : isSyncingOffline
                     ? `Saving in background${pendingSyncCount ? ` · ${pendingSyncCount} queued` : ''}`
                     : `${pendingSyncCount} saved · waiting to sync`}
             </span>
+            {offlineSyncFailed && syncConflicts.length === 0 && isOnline && (
+              <button
+                type="button"
+                onClick={() => { void retryBlockedPendingSessions().then(() => schedulePendingSync(0)); }}
+                className="ml-2 min-h-[32px] rounded-lg border border-[var(--border-subtle)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+              >
+                Retry
+              </button>
+            )}
           </div>
+        )}
+
+        {offlineSyncFailed && syncConflicts.length === 0 && offlineSyncError && (
+          <p className="max-w-6xl mx-auto mb-2 text-right text-[10px] sm:text-xs text-amber-700 dark:text-amber-300" role="alert">{offlineSyncError}. Pending marks are still saved on this device.</p>
+        )}
+
+        {syncConflicts.length > 0 && (
+          <section className="max-w-6xl mx-auto mb-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-amber-950 dark:border-amber-700 dark:bg-amber-950/30 dark:text-amber-100" aria-live="polite">
+            <h2 className="text-sm font-bold">Review attendance changes</h2>
+            <p className="mt-1 text-xs leading-5">Someone saved a newer mark while this device was offline. Choose which value to keep for each member. Your pending mark stays saved until you choose.</p>
+            <div className="mt-3 space-y-2">
+              {syncConflicts.map((conflict) => {
+                const memberName = members.find((member) => member.id === conflict.memberId)?.fullName ?? 'Member';
+                const statusLabel = (status: string | null) => status ? status[0].toUpperCase() + status.slice(1) : 'Unmarked';
+                return (
+                  <div key={`${conflict.sessionId}:${conflict.memberId}`} className="rounded-lg border border-amber-200 bg-white/70 p-3 dark:border-amber-800 dark:bg-black/10">
+                    <p className="text-xs font-semibold">{memberName}</p>
+                    <p className="mt-1 text-xs">Your mark: <strong>{statusLabel(conflict.status)}</strong> · Latest saved: <strong>{statusLabel(conflict.latest.status)}</strong></p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <button type="button" onClick={() => void resolveSyncConflict(conflict, true)} className="min-h-[36px] rounded-lg bg-[var(--brand-primary)] px-3 text-xs font-semibold text-white">Keep my mark</button>
+                      <button type="button" onClick={() => void resolveSyncConflict(conflict, false)} className="min-h-[36px] rounded-lg border border-amber-400 px-3 text-xs font-semibold">Use latest mark</button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
         )}
 
         {loading ? (
@@ -595,7 +772,11 @@ export function App() {
                 settings={settings}
                 initialSessionId={selectedRecordSessionId}
                 busy={busy}
+                hasMoreSessions={hasMoreSessions}
+                loadingMoreSessions={loadingMoreSessions}
+                onLoadMoreSessions={() => void handleLoadMoreSessions()}
                 onSaveSessionCorrections={handleSaveSessionCorrections}
+                onRemoteAttendanceRecord={handleRemoteAttendanceRecord}
                 onEditFullSession={(session) => {
                   setActivePanel(session.panel);
                   setEditingSession(session);
@@ -626,6 +807,7 @@ export function App() {
                 saving={busy}
                 onChangePalette={setPalette}
                 onSaveSettings={handleSaveSettings}
+                onLogout={handleLogout}
               />
             )}
           </>
