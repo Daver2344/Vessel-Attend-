@@ -4,25 +4,6 @@ import { ChapelEmblemSvg } from './ChapelLogo';
 
 const LOCAL_UNLOCK_KEY = 'vhm-app-unlocked-on-device-v1';
 
-function hasUnexpiredDeviceUnlock(): boolean {
-  try {
-    const saved = JSON.parse(localStorage.getItem(LOCAL_UNLOCK_KEY) ?? 'null') as { expiresAt?: number } | null;
-    return typeof saved?.expiresAt === 'number' && saved.expiresAt * 1000 > Date.now();
-  } catch {
-    return false;
-  }
-}
-
-function rememberDeviceUnlock(expiresAt?: number | null): void {
-  if (typeof expiresAt !== 'number' || expiresAt * 1000 <= Date.now()) return;
-  try {
-    localStorage.setItem(LOCAL_UNLOCK_KEY, JSON.stringify({ expiresAt }));
-  } catch {
-    // Online access still works if browser storage is disabled; offline unlock
-    // simply cannot be remembered on that device.
-  }
-}
-
 function forgetDeviceUnlock(): void {
   try {
     localStorage.removeItem(LOCAL_UNLOCK_KEY);
@@ -31,7 +12,7 @@ function forgetDeviceUnlock(): void {
   }
 }
 
-type AccessState = 'checking' | 'locked' | 'unlocked' | 'offline' | 'not-configured';
+type AccessState = 'checking' | 'locked' | 'unlocked' | 'not-configured';
 
 export function AppAccessGate({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<AccessState>('checking');
@@ -46,7 +27,6 @@ export function AppAccessGate({ children }: { children: React.ReactNode }) {
         const result = await response.json() as {
           configured?: boolean;
           authenticated?: boolean;
-          expiresAt?: number | null;
           code?: string;
         };
         if (!active) return;
@@ -55,7 +35,6 @@ export function AppAccessGate({ children }: { children: React.ReactNode }) {
           return;
         }
         if (result.configured && result.authenticated) {
-          rememberDeviceUnlock(result.expiresAt);
           setState('unlocked');
           return;
         }
@@ -64,12 +43,9 @@ export function AppAccessGate({ children }: { children: React.ReactNode }) {
       })
       .catch(() => {
         if (!active) return;
-        if (hasUnexpiredDeviceUnlock()) {
-          setState('offline');
-        } else {
-          setError('Connect to the internet and unlock this device once before using the app offline.');
-          setState('locked');
-        }
+        forgetDeviceUnlock();
+        setError('An internet connection is required to open the attendance app.');
+        setState('locked');
       });
     return () => { active = false; };
   }, []);
@@ -88,7 +64,6 @@ export function AppAccessGate({ children }: { children: React.ReactNode }) {
       if (!response.ok || !result.authenticated) {
         throw new Error(result.error || 'Could not unlock the attendance app.');
       }
-      rememberDeviceUnlock(result.expiresAt);
       setPassword('');
       setState('unlocked');
     } catch (unlockError) {
@@ -98,7 +73,7 @@ export function AppAccessGate({ children }: { children: React.ReactNode }) {
     }
   };
 
-  if (state === 'unlocked' || state === 'offline') return <>{children}</>;
+  if (state === 'unlocked') return <>{children}</>;
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-[#f5f4ef] px-4 py-10 text-[#17213d]">
@@ -113,7 +88,7 @@ export function AppAccessGate({ children }: { children: React.ReactNode }) {
         </div>
         <h1 className="font-display text-2xl font-bold tracking-tight">Attendance app access</h1>
         <p className="mt-2 text-sm leading-6 text-[#68738a]">
-          Enter your chapel’s shared passphrase to open attendance. This device stays unlocked for up to 30 days and can use its saved roster offline during that time.
+          Enter your chapel’s shared passphrase to open attendance. An internet connection is required to load and save attendance records.
         </p>
 
         {state === 'checking' ? (

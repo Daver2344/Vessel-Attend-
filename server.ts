@@ -1503,6 +1503,8 @@ export function createApiApp(): express.Express {
     res.json({ deleted: true, id: memberId });
   }));
 
+  // Compatibility endpoint for attendance queues written by older offline-enabled
+  // clients. The current client never queues new marks here.
   app.post('/api/offline-sync', async (req, res) => {
     const supabase = getSupabaseAdmin();
     if (!supabase) {
@@ -1781,6 +1783,66 @@ export function createApiApp(): express.Express {
       },
     });
   });
+
+  // Update only session metadata while the recorder saves each attendance mark
+  // through the versioned single-record endpoint. This avoids stale snapshots
+  // replacing marks made by another authorized person.
+  app.patch('/api/sessions/:id/metadata', asyncRoute(async (req, res) => {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      sendNotConfigured(res);
+      return;
+    }
+
+    const sessionId = cleanText(req.params.id, 100);
+    const category = req.body?.category as ServiceCategory;
+    const panel = normalizeMemberGender(req.body?.panel, 'male');
+    const date = cleanText(req.body?.date, 20);
+    const description = cleanText(req.body?.description, 240);
+    if (!sessionId || !VALID_CATEGORIES.has(category) || !panel.ok || !isValidIsoDate(date)) {
+      res.status(400).json({ error: 'Provide a valid session, gathering category, panel, and attendance date.' });
+      return;
+    }
+
+    const metadata = {
+      category,
+      session_date: date,
+      description,
+      updated_at: new Date().toISOString(),
+    };
+    let hasNativePanelColumn = true;
+    let { data, error } = await supabase
+      .from('attendance_sessions')
+      .update({ ...metadata, panel: panel.value })
+      .eq('id', sessionId)
+      .select('id')
+      .maybeSingle();
+    if (error && isMissingColumnError(error, 'panel')) {
+      hasNativePanelColumn = false;
+      const retry = await supabase
+        .from('attendance_sessions')
+        .update(metadata)
+        .eq('id', sessionId)
+        .select('id')
+        .maybeSingle();
+      data = retry.data;
+      error = retry.error;
+    }
+    if (error) {
+      res.status(500).json({ error: error.message });
+      return;
+    }
+    if (!data) {
+      res.status(404).json({ error: 'Attendance session not found.' });
+      return;
+    }
+    if (!hasNativePanelColumn) {
+      const registry = await readPanelRegistry(supabase);
+      registry.sessionPanels[sessionId] = panel.value;
+      await writePanelRegistry(supabase, registry);
+    }
+    res.json({ updated: true, id: sessionId });
+  }));
 
   app.put('/api/sessions/:id', async (req, res) => {
     const supabase = getSupabaseAdmin();

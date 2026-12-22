@@ -1,6 +1,7 @@
 import {
   AttendanceSession,
   AttendanceSessionInput,
+  AttendanceStatus,
   BootstrapPayload,
   ChapelSettings,
   Member,
@@ -198,6 +199,32 @@ export async function updateSessionApi(
     },
   );
   return res.session;
+}
+
+export async function updateSessionMetadataApi(
+  id: string,
+  input: Pick<AttendanceSessionInput, 'category' | 'panel' | 'date' | 'description'>,
+): Promise<void> {
+  await requestJson<{ updated: boolean }>(
+    `/api/sessions/${encodeURIComponent(id)}/metadata`,
+    { method: 'PATCH', body: JSON.stringify(input) },
+  );
+}
+
+export async function saveAttendanceRecordApi(
+  sessionId: string,
+  memberId: string,
+  status: AttendanceStatus | null,
+  expectedVersion: number,
+): Promise<{ sessionId: string; memberId: string; status: AttendanceStatus | null; version: number; updatedAt: string | null }> {
+  const res = await requestJson<{ record: { sessionId: string; memberId: string; status: AttendanceStatus | null; version: number; updatedAt: string | null } }>(
+    '/api/attendance-records',
+    {
+      method: 'POST',
+      body: JSON.stringify({ sessionId, memberId, status, expectedVersion }),
+    },
+  );
+  return res.record;
 }
 
 export async function syncOfflineAttendanceApi(

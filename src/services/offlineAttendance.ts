@@ -2,13 +2,11 @@ import type {
   AttendanceSession,
   AttendanceSessionInput,
   AttendanceStatus,
-  BootstrapPayload,
 } from '../types';
 
 const DATABASE_NAME = 'vhm-offline-attendance';
 const DATABASE_VERSION = 1;
 const STORE_NAME = 'key-value';
-const BOOTSTRAP_KEY = 'bootstrap';
 const PENDING_PREFIX = 'pending:';
 
 export interface PendingAttendanceSession {
@@ -66,41 +64,8 @@ async function withStore<T>(
   });
 }
 
-export function cacheBootstrap(payload: BootstrapPayload): Promise<IDBValidKey> {
-  return withStore('readwrite', (store) => store.put(payload, BOOTSTRAP_KEY));
-}
-
-export async function updateCachedSession(session: AttendanceSession): Promise<void> {
-  const cached = await readCachedBootstrap().catch(() => undefined);
-  if (!cached) return;
-  const sessions = cached.sessions.filter((item) => item.id !== session.id);
-  sessions.unshift(session);
-  await cacheBootstrap({ ...cached, sessions }).catch(() => undefined);
-}
-
-export async function deleteCachedSession(id: string): Promise<void> {
-  const cached = await readCachedBootstrap().catch(() => undefined);
-  if (!cached) return;
-  await cacheBootstrap({
-    ...cached,
-    sessions: cached.sessions.filter((session) => session.id !== id),
-  }).catch(() => undefined);
-}
-
-export async function updateCachedBootstrap(
-  update: Partial<BootstrapPayload>,
-): Promise<void> {
-  const cached = await readCachedBootstrap().catch(() => undefined);
-  if (!cached) return;
-  await cacheBootstrap({ ...cached, ...update }).catch(() => undefined);
-}
-
-export function readCachedBootstrap(): Promise<BootstrapPayload | undefined> {
-  return withStore('readonly', (store) => store.get(BOOTSTRAP_KEY));
-}
-
 export async function clearCachedBootstrap(): Promise<void> {
-  await withStore('readwrite', (store) => store.delete(BOOTSTRAP_KEY));
+  await withStore('readwrite', (store) => store.delete('bootstrap'));
 }
 
 export async function readPendingSessions(): Promise<PendingAttendanceSession[]> {
@@ -123,38 +88,6 @@ export function writePendingSession(
   return withStore('readwrite', (store) =>
     store.put(pending, `${PENDING_PREFIX}${pending.id}`),
   );
-}
-
-export async function queueAttendanceSession(
-  input: AttendanceSessionInput,
-  existingId: string | undefined,
-  existingSession: AttendanceSession | undefined,
-): Promise<PendingAttendanceSession> {
-  const id = existingId || crypto.randomUUID();
-  const previous = await readPendingSession(id);
-  const pending: PendingAttendanceSession = {
-    id,
-    revision: (previous?.revision ?? 0) + 1,
-    isNew: previous?.isNew ?? !existingId,
-    input: {
-      ...input,
-      panel: input.panel ?? existingSession?.panel ?? 'male',
-      description: input.description ?? '',
-      records: { ...input.records },
-    },
-    baseRecords: previous?.baseRecords ?? { ...(existingSession?.records ?? {}) },
-    baseVersions: previous?.baseVersions ?? { ...(existingSession?.recordVersions ?? {}) },
-  };
-  await writePendingSession(pending);
-  if ('serviceWorker' in navigator) {
-    void navigator.serviceWorker.ready.then((registration) => {
-      const syncRegistration = registration as ServiceWorkerRegistration & {
-        sync?: { register: (tag: string) => Promise<void> };
-      };
-      return syncRegistration.sync?.register('vhm-attendance-sync');
-    }).catch(() => undefined);
-  }
-  return pending;
 }
 
 export async function acknowledgePendingSession(
