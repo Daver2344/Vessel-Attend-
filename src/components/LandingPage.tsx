@@ -14,7 +14,21 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { ChapelEmblemSvg } from './ChapelLogo';
+import { ChapelLogo } from './ChapelLogo';
+
+interface PublicBranding {
+  appName: string;
+  chapelName: string;
+  logoUrl: string;
+  theme: 'light' | 'dark';
+}
+
+const DEFAULT_PUBLIC_BRANDING: PublicBranding = {
+  appName: 'DEVOTION',
+  chapelName: 'Vessels Of His Mercy Chapel',
+  logoUrl: '',
+  theme: 'light',
+};
 
 const links = [
   { label: 'Home', href: '#home' },
@@ -78,22 +92,31 @@ const steps = [
   },
 ];
 
-function Brand({ light = false }: { light?: boolean }) {
+function Brand({
+  light = false,
+  branding,
+}: {
+  light?: boolean;
+  branding: PublicBranding;
+}) {
   return (
-    <a href="#home" className="inline-flex items-center gap-2.5 rounded-xl" aria-label="DEVOTION home">
-      <span className="h-9 w-9 rounded-xl shadow-sm ring-1 ring-[#d9b15b]/50 overflow-hidden">
-        <ChapelEmblemSvg />
-      </span>
-      <span className={`text-[15px] font-extrabold tracking-[0.18em] ${light ? 'text-white' : 'text-[#111b39]'}`}>
-        DEVOTION
+    <a href="#home" className="inline-flex min-w-0 items-center gap-2.5 rounded-xl" aria-label={`${branding.appName} home`}>
+      <ChapelLogo
+        logoUrl={branding.logoUrl}
+        alt={branding.chapelName}
+        size="sm"
+        className="ring-1 ring-[#d9b15b]/50 shadow-sm"
+      />
+      <span className={`truncate text-[15px] font-extrabold tracking-[0.12em] sm:tracking-[0.18em] ${light || branding.theme === 'dark' ? 'text-white' : 'text-[#111b39]'}`}>
+        {branding.appName}
       </span>
     </a>
   );
 }
 
-function DashboardPreview() {
+function DashboardPreview({ appName }: { appName: string }) {
   return (
-    <div className="devotion-float relative mx-auto w-full max-w-[590px] lg:mr-0" aria-label="Illustrative preview of the DEVOTION dashboard">
+    <div className="devotion-float relative mx-auto w-full max-w-[590px] lg:mr-0" aria-label={`Illustrative preview of the ${appName} dashboard`}>
       <div aria-hidden="true" className="absolute -inset-5 rounded-[2.5rem] bg-[#d6b66e]/15 blur-2xl" />
       <div className="relative rounded-[1.7rem] border border-white/15 bg-[#101a38] p-2.5 shadow-[0_32px_90px_-30px_rgba(13,25,55,0.6)] sm:p-3.5">
         <div className="flex h-10 items-center justify-between px-2.5 sm:px-3">
@@ -103,7 +126,7 @@ function DashboardPreview() {
               <i className="h-2 w-2 rounded-full bg-white/30" />
               <i className="h-2 w-2 rounded-full bg-white/20" />
             </span>
-            <span className="ml-1 text-[10px] font-semibold tracking-wide text-white/75">DEVOTION / Overview</span>
+            <span className="ml-1 text-[10px] font-semibold tracking-wide text-white/75">{appName} / Overview</span>
           </div>
           <span className="rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-[9px] font-semibold text-white/80">Illustrative preview</span>
         </div>
@@ -302,12 +325,38 @@ function ProductPanels() {
 }
 
 export function LandingPage() {
+  const [branding, setBranding] = useState(DEFAULT_PUBLIC_BRANDING);
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuMounted, setMenuMounted] = useState(false);
   const [hasScrolled, setHasScrolled] = useState(false);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
   const menuCloseTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch('/api/public-branding', {
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (!response.ok) return null;
+        return (await response.json()) as { branding?: Partial<PublicBranding> };
+      })
+      .then((payload) => {
+        const value = payload?.branding;
+        if (!value) return;
+        setBranding({
+          appName: typeof value.appName === 'string' && value.appName.trim() ? value.appName.trim() : DEFAULT_PUBLIC_BRANDING.appName,
+          chapelName: typeof value.chapelName === 'string' && value.chapelName.trim() ? value.chapelName.trim() : DEFAULT_PUBLIC_BRANDING.chapelName,
+          logoUrl: typeof value.logoUrl === 'string' ? value.logoUrl : '',
+          theme: value.theme === 'dark' ? 'dark' : 'light',
+        });
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -381,7 +430,7 @@ export function LandingPage() {
   }, []);
 
   return (
-    <div className="devotion-landing min-h-screen overflow-x-clip bg-[#fbfaf7] text-[#17213d] antialiased">
+    <div className="devotion-landing min-h-screen overflow-x-clip bg-[#fbfaf7] text-[#17213d] antialiased" data-theme={branding.theme}>
       <style>{`
         html.devotion-smooth-scroll { scroll-behavior: smooth; }
         .devotion-reveal { opacity: 0; transform: translateY(18px); transition: opacity 700ms ease, transform 700ms cubic-bezier(.2,.75,.25,1); }
@@ -396,6 +445,40 @@ export function LandingPage() {
           .devotion-float { animation: none; will-change: auto; }
           .devotion-reveal { transition-duration: 420ms; }
         }
+        .devotion-landing[data-theme="dark"] { background: #0c142b !important; color: #edf1fa; }
+        .devotion-landing[data-theme="dark"] header > div { background: rgba(17,27,57,.94) !important; border-color: rgba(230,221,195,.2) !important; }
+        .devotion-landing[data-theme="dark"] header nav a { color: #e3e8f3 !important; }
+        .devotion-landing[data-theme="dark"] header nav a:hover { background: rgba(255,255,255,.1) !important; }
+        .devotion-landing[data-theme="dark"] header nav[aria-label="Mobile navigation"] { background: rgba(23,33,61,.98) !important; border-color: #34405e !important; }
+        .devotion-landing[data-theme="dark"] header button { background: rgba(255,255,255,.1) !important; border-color: rgba(255,255,255,.18) !important; color: #fff !important; }
+        .devotion-landing[data-theme="dark"] #home,
+        .devotion-landing[data-theme="dark"] #features,
+        .devotion-landing[data-theme="dark"] #showcase,
+        .devotion-landing[data-theme="dark"] #how-it-works,
+        .devotion-landing[data-theme="dark"] #about { background-color: #0c142b !important; }
+        .devotion-landing[data-theme="dark"] #home h1,
+        .devotion-landing[data-theme="dark"] #features h2,
+        .devotion-landing[data-theme="dark"] #features h3,
+        .devotion-landing[data-theme="dark"] #showcase h2,
+        .devotion-landing[data-theme="dark"] #showcase h3,
+        .devotion-landing[data-theme="dark"] #how-it-works h2,
+        .devotion-landing[data-theme="dark"] #how-it-works h3,
+        .devotion-landing[data-theme="dark"] #about h2 { color: #f4f2ed !important; }
+        .devotion-landing[data-theme="dark"] #home > div:nth-child(2) > div:first-child > p,
+        .devotion-landing[data-theme="dark"] #showcase > div > div:first-child > p,
+        .devotion-landing[data-theme="dark"] #how-it-works p { color: #b9c3d7 !important; }
+        .devotion-landing[data-theme="dark"] #home > div:last-child,
+        .devotion-landing[data-theme="dark"] #features article,
+        .devotion-landing[data-theme="dark"] #showcase article,
+        .devotion-landing[data-theme="dark"] #how-it-works article,
+        .devotion-landing[data-theme="dark"] #about > div > div:first-child { background-color: #17213d !important; border-color: #34405e !important; }
+        .devotion-landing[data-theme="dark"] #features p,
+        .devotion-landing[data-theme="dark"] #showcase article p,
+        .devotion-landing[data-theme="dark"] #how-it-works article p,
+        .devotion-landing[data-theme="dark"] #about p { color: #b9c3d7 !important; }
+        .devotion-landing[data-theme="dark"] #features article span { border-color: rgba(222,199,139,.24) !important; background-color: rgba(222,199,139,.1) !important; }
+        .devotion-landing[data-theme="dark"] #about .border-t { border-color: rgba(255,255,255,.14) !important; }
+        .devotion-landing[data-theme="dark"] footer { background: #070d1c !important; }
         @media (prefers-reduced-motion: reduce) {
           html.devotion-smooth-scroll { scroll-behavior: auto; }
           .devotion-reveal { opacity: 1; transform: none; transition: none; }
@@ -413,7 +496,7 @@ export function LandingPage() {
               : 'border-white/70 bg-[#fffefa]/80 shadow-[0_12px_40px_-30px_rgba(17,27,57,0.32)] backdrop-blur-xl'
           }`}
         >
-          <Brand />
+          <Brand branding={branding} />
 
           <nav aria-label="Main navigation" className="hidden items-center gap-0.5 md:flex">
             {links.map((link) => (
@@ -491,7 +574,7 @@ export function LandingPage() {
             </div>
 
             <div className="devotion-reveal relative lg:pl-2">
-              <DashboardPreview />
+              <DashboardPreview appName={branding.appName} />
             </div>
           </div>
 
@@ -571,17 +654,17 @@ export function LandingPage() {
               <div aria-hidden="true" className="absolute inset-5 rounded-[2rem] border border-dashed border-[#e4d8bf]" />
               <div aria-hidden="true" className="absolute h-[72%] w-[72%] rounded-full bg-[#eee6d5]/60 blur-2xl" />
               <div className="relative flex flex-col items-center gap-4">
-                <span className="h-20 w-20 overflow-hidden rounded-[1.6rem] shadow-[0_14px_30px_-12px_rgba(17,27,57,.3)] ring-1 ring-[#d4ba7f]"><ChapelEmblemSvg /></span>
-                <span className="text-xs font-extrabold tracking-[0.28em] text-[#15203e]">DEVOTION</span>
+                <ChapelLogo logoUrl={branding.logoUrl} alt={branding.chapelName} size="lg" className="ring-1 ring-[#d4ba7f]" />
+                <span className={`text-center text-xs font-extrabold tracking-[0.18em] ${branding.theme === 'dark' ? 'text-white' : 'text-[#15203e]'}`}>{branding.appName}</span>
                 <span className="text-[9px] font-semibold uppercase tracking-[0.22em] text-[#948362]">Clarity in every record</span>
               </div>
               <span className="absolute right-7 top-8 h-2 w-2 rounded-full bg-[#c3a158]" />
               <span className="absolute bottom-10 left-8 h-1.5 w-1.5 rounded-full bg-[#d2c08f]" />
             </div>
             <div className="devotion-reveal max-w-2xl">
-              <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#a17a2d] sm:text-[11px]">About DEVOTION</p>
+              <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#a17a2d] sm:text-[11px]">About {branding.appName}</p>
               <h2 className="mt-4 font-display text-3xl font-bold leading-tight tracking-[-0.04em] text-[#14203e] sm:text-4xl lg:text-[3.25rem]">Technology Serving Better Organization.</h2>
-              <p className="mt-5 text-sm leading-7 text-[#68738a] sm:text-base sm:leading-8">DEVOTION is designed to make chapel attendance management easier, more organized and more efficient through a simple and modern digital experience.</p>
+              <p className="mt-5 text-sm leading-7 text-[#68738a] sm:text-base sm:leading-8">{branding.appName} is designed to make chapel attendance management easier, more organized and more efficient through a simple and modern digital experience.</p>
               <div className="mt-8 grid gap-4 border-t border-[#e5e0d4] pt-6 sm:grid-cols-2">
                 <div>
                   <p className="text-[10px] font-bold uppercase tracking-[0.15em] text-[#8e7137]">Designed around people</p>
@@ -604,7 +687,7 @@ export function LandingPage() {
           </div>
           <div className="devotion-reveal mx-auto max-w-4xl px-4 text-center sm:px-6 lg:px-8">
             <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-[#dfc275]/30 bg-white/5 text-[#e4c778]"><Sparkles className="h-5 w-5" /></span>
-            <p className="mt-7 text-[10px] font-bold uppercase tracking-[0.22em] text-[#d8bd76]">DEVOTION · Chapel Attendance</p>
+            <p className="mt-7 text-[10px] font-bold uppercase tracking-[0.22em] text-[#d8bd76]">{branding.appName} · {branding.chapelName}</p>
             <h2 className="mt-4 font-display text-4xl font-bold leading-tight tracking-[-0.04em] text-white sm:text-5xl lg:text-6xl">Making Every Service Count.</h2>
             <p className="mx-auto mt-5 max-w-xl text-sm leading-7 text-white/65 sm:text-base">Bringing simplicity, organization and clarity to chapel attendance management.</p>
             <div className="mx-auto mt-9 h-px w-20 bg-gradient-to-r from-transparent via-[#d6b45f] to-transparent" />
@@ -616,7 +699,7 @@ export function LandingPage() {
         <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 sm:py-12 lg:px-8">
           <div className="grid gap-9 sm:grid-cols-[1fr_auto] sm:items-start">
             <div className="max-w-sm">
-              <Brand light />
+              <Brand light branding={branding} />
               <p className="mt-4 text-xs leading-6 text-white/55">A clear, modern way to organize chapel attendance, member records and service history.</p>
             </div>
             <nav aria-label="Footer navigation" className="grid grid-cols-2 gap-x-8 gap-y-3 text-xs font-medium text-white/65 sm:grid-cols-2">
@@ -626,7 +709,7 @@ export function LandingPage() {
             </nav>
           </div>
           <div className="mt-9 flex flex-col gap-2 border-t border-white/10 pt-5 text-[10px] text-white/40 sm:flex-row sm:items-center sm:justify-between">
-            <span>© {new Date().getFullYear()} DEVOTION. All rights reserved.</span>
+            <span>© {new Date().getFullYear()} {branding.appName}. All rights reserved.</span>
             <span>Chapel Attendance Management</span>
           </div>
         </div>

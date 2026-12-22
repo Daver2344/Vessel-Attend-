@@ -723,6 +723,45 @@ export function createApiApp(): express.Express {
     res.json({ signedOut: true });
   });
 
+  // Public landing pages need only the institution's branding preferences.
+  // Keep this response narrow: never expose member or attendance data here.
+  app.get('/api/public-branding', asyncRoute(async (_req, res) => {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        branding: {
+          appName: DEFAULT_SETTINGS.appName,
+          chapelName: DEFAULT_SETTINGS.chapelName,
+          logoUrl: DEFAULT_SETTINGS.logoUrl,
+          theme: DEFAULT_SETTINGS.theme,
+        },
+      });
+      return;
+    }
+
+    const { data, error } = await supabase
+      .from('chapel_settings')
+      .select('chapel_name, app_name, logo_url, theme')
+      .eq('id', 'default')
+      .maybeSingle();
+    if (error) {
+      res.status(503).json({ error: 'Public branding is temporarily unavailable.' });
+      return;
+    }
+
+    const settings = toSettingsDTO((data as SettingsRow | null) ?? null);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      branding: {
+        appName: settings.appName,
+        chapelName: settings.chapelName,
+        logoUrl: settings.logoUrl,
+        theme: settings.theme,
+      },
+    });
+  }));
+
   // Keep the public landing page available, but require app access before any
   // API route can return member data or make changes to attendance records.
   app.use('/api', (req, res, next) => {
