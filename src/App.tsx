@@ -389,7 +389,25 @@ export function App() {
   };
 
   const handleLogout = async () => {
-    await fetch('/api/logout', { method: 'POST', cache: 'no-store' }).catch(() => undefined);
+    try {
+      const response = await fetch('/api/logout', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || result?.signedOut !== true) {
+        throw new Error('Could not log out. Check your connection and try again.');
+      }
+    } catch (error) {
+      showError(
+        error instanceof Error
+          ? error.message
+          : 'Could not log out. Check your connection and try again.',
+      );
+      return;
+    }
+
     try { localStorage.removeItem('vhm-app-unlocked-on-device-v1'); } catch { /* Ignore unavailable browser storage. */ }
     await clearCachedBootstrap().catch(() => undefined);
     window.location.assign('/app');
